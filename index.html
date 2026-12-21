@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Brote</title>
+  <meta name="description" content="Brote: revisa, cuida y sigue la historia de tus matas.">
+  <meta name="theme-color" content="#F7F8F3">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Brote">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" href="icons/favicon.png">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="preload" href="fonts/fraunces.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <div id="app" class="app">
+    <main id="view" class="view" aria-live="polite"></main>
+    <nav class="tabbar" aria-label="Secciones">
+      <a href="#/" data-tab="jardin" class="tab">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21v-8"/><path d="M12 13c0-4 3-6.5 7-6.5 0 4-3 6.5-7 6.5Z"/><path d="M12 15c0-3.3-2.5-5.5-6-5.5 0 3.3 2.5 5.5 6 5.5Z"/></svg>
+        <span>Jardín</span>
+      </a>
+      <a href="#/agenda" data-tab="agenda" class="tab">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2.5"/><path d="M4 10h16M9 3v4M15 3v4"/><path d="M8.5 14h3"/></svg>
+        <span>Agenda</span><i class="tab-dot" hidden></i>
+      </a>
+      <a href="#/escanear" data-tab="escanear" class="tab tab-scan">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></svg>
+        <span>Escanear</span>
+      </a>
+      <a href="#/guias" data-tab="guias" class="tab">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.5C10 5 7 4.5 4 5v13c3-.5 6 0 8 1.5 2-1.5 5-2 8-1.5V5c-3-.5-6 0-8 1.5Z"/><path d="M12 6.5V19"/></svg>
+        <span>Guías</span>
+      </a>
+    </nav>
+    <div id="sheet-root"></div>
+    <div id="toast" class="toast" role="status" hidden></div>
+  </div>
+  <input id="file-camera" type="file" accept="image/*" capture="environment" hidden>
+  <input id="file-gallery" type="file" accept="image/*" hidden>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

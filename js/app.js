@@ -1,0 +1,1226 @@
+import { CATALOG, LIGHT_LEVELS, SHAPES, ncsuLink } from './catalog.js';
+import { db, uid, savePhoto, photoURL, photoBase64, blobToBase64, exportAll, importAll, wipeAll, askPersistence } from './db.js';
+import { analyzePhoto, askAssistant, recommend, getKey } from './ai.js';
+import { LOGO, HERO, plantArt, hashCode, I } from './art.js';
+
+const DAY = 864e5;
+const $view = document.getElementById('view');
+const state = { scan: null, pendingScan: null, finder: { level: 1, shape: 'Todas', easy: false, fav: false }, guideTab: 'mine', chatImage: null };
+
+// ---------------- Utilidades ----------------
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const cap = (s) => s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+const startOfDay = (ts = Date.now()) => { const d = new Date(ts); d.setHours(0, 0, 0, 0); return d.getTime(); };
+const daysFromToday = (ts) => Math.round((startOfDay(ts) - startOfDay()) / DAY);
+const slug = (s) => String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
+const fmtDate = (ts, opts = { day: 'numeric', month: 'short' }) => new Intl.DateTimeFormat('es-CO', opts).format(ts);
+const todayLabel = () => cap(new Intl.DateTimeFormat('es-CO', { weekday: 'long', day: 'numeric', month: 'long' }).format(Date.now()));
+const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+function relDays(ts) {
+  const d = daysFromToday(ts);
+  if (d === 0) return 'hoy';
+  if (d === -1) return 'ayer';
+  if (d === 1) return 'mañana';
+  if (d < 0) return `hace ${-d} días`;
+  return `en ${d} días`;
+}
+
+function dueLabel(days) {
+  if (days < 0) return { text: days === -1 ? 'Atrasado 1 día' : `Atrasado ${-days} días`, cls: 'danger' };
+  if (days === 0) return { text: 'Hoy', cls: 'warn' };
+  if (days === 1) return { text: 'Mañana', cls: '' };
+  return { text: `En ${days} días`, cls: '' };
+}
+
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { t.hidden = true; }, 2600);
+}
+
+function md(text) {
+  const lines = esc(text).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').split('\n');
+  let html = '', inList = false;
+  for (const raw of lines) {
+    const l = raw.trim();
+    if (/^[-*•]\s+/.test(l)) {
+      if (!inList) { html += '<ul>'; inList = true; }
+      html += `<li>${l.replace(/^[-*•]\s+/, '')}</li>`;
+    } else {
+      if (inList) { html += '</ul>'; inList = false; }
+      if (l) html += `<p>${l}</p>`;
+    }
+  }
+  if (inList) html += '</ul>';
+  return `<div class="md">${html}</div>`;
+}
+
+// ---------------- Hojas inferiores ----------------
+function sheet(html, onMount) {
+  const root = document.getElementById('sheet-root');
+  root.innerHTML = `<div class="sheet-backdrop"></div><div class="sheet" role="dialog" aria-modal="true"><div class="grab"></div>${html}</div>`;
+  const close = () => { root.innerHTML = ''; };
+  root.querySelector('.sheet-backdrop').onclick = close;
+  onMount && onMount(root.querySelector('.sheet'), close);
+  return close;
+}
+
+function confirmSheet(title, text, ok = 'Sí', danger = false) {
+  return new Promise((resolve) => {
+    sheet(`<h2>${esc(title)}</h2><p class="lead">${esc(text)}</p>
+      <div class="stack"><button class="btn btn-block ${danger ? 'btn-danger' : 'btn-dark'}" data-ok>${esc(ok)}</button>
+      <button class="btn btn-block btn-soft" data-no>Cancelar</button></div>`, (el, close) => {
+      el.querySelector('[data-ok]').onclick = () => { close(); resolve(true); };
+      el.querySelector('[data-no]').onclick = () => { close(); resolve(false); };
+    });
+  });
+}
+
+function pickPhoto() {
+  return new Promise((resolve) => {
+    const cam = document.getElementById('file-camera');
+    const gal = document.getElementById('file-gallery');
+    const handle = (input) => {
+      input.value = '';
+      input.onchange = () => resolve(input.files[0] || null);
+      input.click();
+    };
+    sheet(`<h2>Agregar foto</h2><p class="lead">Busca buena luz y que se vean bien las hojas.</p>
+      <div class="stack"><button class="btn btn-dark btn-block" data-cam>${I.camera} Tomar foto</button>
+      <button class="btn btn-soft btn-block" data-gal>${I.image} Elegir de la galería</button></div>`, (el, close) => {
+      el.querySelector('[data-cam]').onclick = () => { close(); handle(cam); };
+      el.querySelector('[data-gal]').onclick = () => { close(); handle(gal); };
+    });
+  });
+}
+
+// ---------------- Datos ----------------
+async function allSpecies() {
+  const custom = await db.all('species');
+  const map = new Map(CATALOG.map((s) => [s.id, { ...s, source: 'catalog' }]));
+  for (const s of custom) map.set(s.id, { ...(map.get(s.id) || {}), ...s });
+  return [...map.values()].sort((a, b) => a.name.localeCompare(b.name, 'es'));
+}
+
+async function speciesById(id) {
+  if (!id) return null;
+  return (await db.get('species', id)) || CATALOG.find((s) => s.id === id) || null;
+}
+
+async function findSpecies(latin, name) {
+  const list = await allSpecies();
+  const l = (latin || '').toLowerCase().trim();
+  const n = (name || '').toLowerCase().trim();
+  const genus = l.split(' ')[0];
+  return list.find((s) => s.latin.toLowerCase() === l)
+    || list.find((s) => n && s.name.toLowerCase() === n)
+    || (l.split(' ').length > 1 ? null : list.find((s) => genus && s.latin.toLowerCase().startsWith(genus + ' ')))
+    || null;
+}
+
+async function ensureSpeciesFromScan(r) {
+  const found = await findSpecies(r.latin, r.commonName);
+  if (found) return found;
+  const c = r.care || {};
+  const sp = {
+    id: slug(r.latin || r.commonName) || uid(),
+    name: cap(r.commonName || r.latin),
+    latin: r.latin || '',
+    levels: Array.isArray(c.levels) && c.levels.length ? c.levels.filter((n) => n >= 0 && n <= 3) : [2],
+    easy: !!c.easy,
+    style: SHAPES.includes(c.style) && c.style !== 'Todas' ? c.style : 'De piso',
+    detail: c.detail || '',
+    light: c.light || '', water: c.water || '', humidity: c.humidity || '', soil: c.soil || '', feed: c.feed || '',
+    toxic: !!c.toxic, toxicNote: c.toxicNote || '',
+    problems: Array.isArray(c.problems) ? c.problems : [],
+    waterDays: clampDays(c.waterDays, 7), feedDays: clampDays(c.feedDays, 30),
+    source: 'ia', created: Date.now(), ncsu: false,
+  };
+  await db.put('species', sp);
+  return sp;
+}
+
+function clampDays(v, def) {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) && n > 0 && n < 400 ? n : def;
+}
+
+async function plants() {
+  return (await db.all('plants')).sort((a, b) => a.created - b.created);
+}
+
+function nextDue(p, kind) {
+  const every = kind === 'water' ? p.waterEvery : p.feedEvery;
+  if (!every) return null;
+  const base = kind === 'water' ? p.lastWatered : (p.lastFed || p.created);
+  if (!base) return startOfDay();
+  return startOfDay(base) + every * DAY;
+}
+
+async function tasks(horizon = 0) {
+  const out = [];
+  for (const p of await plants()) {
+    for (const kind of ['water', 'feed']) {
+      const due = nextDue(p, kind);
+      if (due === null) continue;
+      const days = daysFromToday(due);
+      if (days <= horizon) out.push({ plant: p, kind, due, days });
+    }
+  }
+  return out.sort((a, b) => a.due - b.due || (a.kind === 'water' ? -1 : 1));
+}
+
+async function lastScan(plantId) {
+  const ev = await db.eventsFor(plantId);
+  return ev.find((e) => e.type === 'scan') || null;
+}
+
+async function logCare(plant, kind, when = Date.now()) {
+  const p = await db.get('plants', plant.id);
+  if (kind === 'water') p.lastWatered = when;
+  if (kind === 'feed') p.lastFed = when;
+  await db.put('plants', p);
+  await db.put('events', { id: uid(), plantId: p.id, type: kind, date: when });
+  updateBadge();
+  return p;
+}
+
+async function updateBadge() {
+  const due = await tasks(0);
+  document.querySelector('.tab-dot').hidden = due.length === 0;
+}
+
+const TASK_TEXT = { water: 'Regar', feed: 'Abonar' };
+const EVENT = {
+  water: { label: 'Riego', icon: I.water },
+  feed: { label: 'Abono', icon: I.feed },
+  turn: { label: 'Giraste la maceta', icon: I.turn },
+  scan: { label: 'Revisión con escáner', icon: I.scan },
+  note: { label: 'Nota', icon: I.note },
+  photo: { label: 'Foto nueva', icon: I.camera },
+  created: { label: 'Llegó a tu jardín', icon: I.sprout },
+};
+
+function statusCls(status) {
+  if (!status) return '';
+  if (/grave/i.test(status)) return 'danger';
+  if (/atenci/i.test(status)) return 'warn';
+  return 'ok';
+}
+
+async function plantImg(p) {
+  const url = await photoURL(p.photoId);
+  if (url) return `<img src="${url}" alt="${esc(p.name)}" loading="lazy">`;
+  const sp = await speciesById(p.speciesId);
+  return plantArt(sp?.style, hashCode(p.id));
+}
+
+async function speciesImg(sp) {
+  const mine = (await plants()).find((p) => p.speciesId === sp.id && p.photoId);
+  if (mine) return `<img src="${await photoURL(mine.photoId)}" alt="">`;
+  return plantArt(sp.style, hashCode(sp.id));
+}
+
+// ---------------- Router ----------------
+const routes = [
+  [/^\/?$/, viewGarden],
+  [/^\/agenda$/, viewAgenda],
+  [/^\/escanear$/, viewScan],
+  [/^\/guias$/, viewGuides],
+  [/^\/guia\/(.+)$/, viewGuide],
+  [/^\/mata\/(.+)$/, viewPlant],
+  [/^\/nueva$/, (q) => viewForm(null, q)],
+  [/^\/editar\/(.+)$/, (q, id) => viewForm(id, q)],
+  [/^\/encuentra$/, viewFinder],
+  [/^\/asistente$/, viewAssistant],
+  [/^\/ajustes$/, viewSettings],
+  [/^\/comparar\/(.+)$/, viewCompare],
+];
+
+async function router() {
+  const hash = location.hash.replace(/^#/, '') || '/';
+  const [path, qs] = hash.split('?');
+  const query = Object.fromEntries(new URLSearchParams(qs || ''));
+  const tab = path.startsWith('/agenda') ? 'agenda' : path.startsWith('/escanear') ? 'escanear' : (path.startsWith('/guia') || path.startsWith('/encuentra')) ? 'guias' : (path === '/' || path.startsWith('/mata') || path.startsWith('/nueva') || path.startsWith('/editar') || path.startsWith('/comparar')) ? 'jardin' : '';
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('on', t.dataset.tab === tab));
+  for (const [re, fn] of routes) {
+    const m = path.match(re);
+    if (m) {
+      try { await fn(query, ...m.slice(1).map(decodeURIComponent)); }
+      catch (e) { console.error(e); $view.innerHTML = `<div class="empty"><h3>Algo salió mal</h3><p>${esc(e.message)}</p><a class="btn btn-soft" href="#/">Volver al jardín</a></div>`; }
+      window.scrollTo(0, 0);
+      return;
+    }
+  }
+  location.hash = '#/';
+}
+
+function render(html) {
+  $view.innerHTML = html;
+  $view.style.animation = 'none'; void $view.offsetWidth; $view.style.animation = '';
+}
+
+const backBar = (href = '#/', right = '') => `<div class="topbar"><a class="back" href="${href}" data-back>${I.back} Volver</a>${right}</div>`;
+
+function wireBack() { /* los botones Volver usan su enlace directo */ }
+
+// ---------------- Jardín ----------------
+async function viewGarden() {
+  const list = await plants();
+  const due = await tasks(0);
+  const hasDemo = list.some((p) => p.demo);
+
+  let heroTitle = 'Tu jardín comienza aquí';
+  let heroTasks = '';
+  if (list.length) {
+    if (due.length) {
+      const names = [...new Set(due.map((t) => t.plant.id))].length;
+      heroTitle = `Hoy toca cuidar ${plural(names, 'mata', 'matas')}`;
+      heroTasks = `<div class="hero-tasks">${due.slice(0, 3).map((t) => `<span>${t.kind === 'water' ? '💧' : '🌱'} ${TASK_TEXT[t.kind]} ${esc(t.plant.name)}</span>`).join('')}${due.length > 3 ? `<span>y ${due.length - 3} más…</span>` : ''}</div>`;
+    } else {
+      heroTitle = 'Todo al día en tu jardín';
+    }
+  }
+
+  let cards = '';
+  for (const p of list) {
+    const sp = await speciesById(p.speciesId);
+    const w = nextDue(p, 'water');
+    const lab = w !== null ? dueLabel(daysFromToday(w)) : null;
+    const scan = await lastScan(p.id);
+    cards += `<a class="pcard" href="#/mata/${p.id}">
+      <div class="ph">${await plantImg(p)}${scan ? `<span class="chip status-dot ${statusCls(scan.data?.status)}">${esc(scan.data?.status || '')}</span>` : ''}${p.demo ? '<span class="demo-tag">Ejemplo</span>' : ''}</div>
+      <div class="body"><h3>${esc(p.name)}</h3><p>${esc(sp?.name || 'Especie sin definir')}${p.location ? ' · ' + esc(p.location) : ''}</p>
+      ${lab ? `<span class="chip ${lab.cls}">${I.water} ${lab.text}</span>` : ''}</div></a>`;
+  }
+
+  render(`
+    <div class="topbar"><a class="brand" href="#/">${LOGO}<b>Brote</b></a><a class="btn btn-dark btn-sm" href="#/nueva">${I.plus} Añadir mata</a></div>
+    <section class="hero">
+      <div class="hero-date">${I.cal} ${todayLabel()}</div>
+      <h1>${heroTitle}</h1>
+      ${heroTasks}
+      <a class="btn btn-dark" href="#/escanear">${I.scan} Escanear</a>
+      ${HERO}
+    </section>
+    <a class="btn btn-soft btn-block find-btn" href="#/encuentra">${I.sprout} Encuentra tu mata</a>
+    ${installHint()}
+    <div class="section-title"><h2>Mis matas</h2><span class="count">${list.length}</span></div>
+    ${hasDemo ? `<div class="banner">Estás viendo un jardín de ejemplo.<button class="btn btn-sm btn-soft" data-cleardemo>Quitar</button></div><div style="height:12px"></div>` : ''}
+    ${list.length ? `<div class="grid">${cards}</div>` : `
+      <div class="empty"><h3>¿Cuál será la primera?</h3><p>Toma una foto o crea la ficha a mano. Puedes agregar todas tus matas.</p>
+      <div class="stack"><a class="btn btn-soft btn-block" href="#/nueva">${I.plus} Añadir mi primera mata</a>
+      <button class="btn btn-soft btn-block" data-demo>Explorar jardín de ejemplo</button></div></div>`}
+    <div class="stack" style="margin-top:28px">
+      <a class="btn btn-soft btn-block" href="#/asistente">${I.chat} Asistente de Brote</a>
+      <a class="btn btn-ghost btn-block" href="#/ajustes">${I.gear} Ajustes y copia de seguridad</a>
+    </div>`);
+
+  const demo = $view.querySelector('[data-demo]');
+  if (demo) demo.onclick = loadDemo;
+  const clear = $view.querySelector('[data-cleardemo]');
+  if (clear) clear.onclick = async () => {
+    for (const p of list.filter((x) => x.demo)) await deletePlant(p.id);
+    toast('Ejemplos quitados'); router();
+  };
+  wireInstall();
+}
+
+function installHint() {
+  if (isStandalone() || localStorage.getItem('hideInstall')) return '';
+  const text = isIOS()
+    ? `Toca <b>Compartir</b> <span style="display:inline-block;width:16px;vertical-align:-3px">${I.share}</span> y luego <b>Agregar a inicio</b> para tener Brote como app.`
+    : 'Instálala para abrirla como app, con su ícono y sin conexión.';
+  return `<div class="banner green" style="margin-top:12px"><span>${text}</span>${!isIOS() && deferredInstall ? '<button class="btn btn-sm btn-dark" data-install>Instalar</button>' : ''}<button class="btn btn-sm btn-ghost" data-hideinstall aria-label="Ocultar">✕</button></div>`;
+}
+
+function wireInstall() {
+  const i = $view.querySelector('[data-install]');
+  if (i) i.onclick = async () => { deferredInstall.prompt(); deferredInstall = null; };
+  const h = $view.querySelector('[data-hideinstall]');
+  if (h) h.onclick = () => { localStorage.setItem('hideInstall', '1'); h.closest('.banner').remove(); };
+}
+
+async function loadDemo() {
+  const now = Date.now();
+  const demo = [
+    { name: 'Monstera de la sala', speciesId: 'monstera-deliciosa', location: 'Sala', light: 2, lastWatered: now - 9 * DAY },
+    { name: 'Potus', speciesId: 'epipremnum-aureum', location: 'Repisa del estudio', light: 1, lastWatered: now - 3 * DAY },
+    { name: 'Sábila', speciesId: 'aloe-vera', location: 'Ventana de la cocina', light: 3, lastWatered: now - 12 * DAY },
+  ];
+  for (const d of demo) {
+    const sp = CATALOG.find((s) => s.id === d.speciesId);
+    const p = { id: uid(), ...d, waterEvery: sp.waterDays, feedEvery: sp.feedDays, lastFed: now - 20 * DAY, created: now - 40 * DAY, notes: '', demo: true };
+    await db.put('plants', p);
+    await db.put('events', { id: uid(), plantId: p.id, type: 'created', date: p.created });
+    await db.put('events', { id: uid(), plantId: p.id, type: 'water', date: p.lastWatered });
+  }
+  toast('Jardín de ejemplo listo');
+  router(); updateBadge();
+}
+
+// ---------------- Alerta al abrir ----------------
+async function openingAlert() {
+  const today = startOfDay();
+  if ((await db.setting('alertDay')) === today) return;
+  const due = await tasks(0);
+  if (!due.length) return;
+  await db.set('alertDay', today);
+  const late = due.filter((t) => t.days < 0).length;
+  const rows = due.map((t, i) => `<div class="row">
+      <span class="ico ${t.kind}">${t.kind === 'water' ? I.water : I.feed}</span>
+      <div class="grow"><div class="title">${TASK_TEXT[t.kind]} ${esc(t.plant.name)}</div><div class="sub">${t.days < 0 ? `Atrasado ${-t.days} ${-t.days === 1 ? 'día' : 'días'}` : 'Para hoy'}${t.plant.location ? ' · ' + esc(t.plant.location) : ''}</div></div>
+      <button class="done-btn" data-i="${i}" aria-label="Marcar como hecho">${I.check}</button></div>`).join('');
+  sheet(`<div class="sheet-art">${plantArt('De piso', 1)}</div>
+    <h2 class="center">Hoy en tu jardín</h2>
+    <p class="lead center">${plural(due.length, 'cuidado pendiente', 'cuidados pendientes')}${late ? `, ${late} ${late === 1 ? 'atrasado' : 'atrasados'}` : ''}. Toca el círculo cuando lo hagas.</p>
+    <div class="list">${rows}</div>
+    <div style="height:14px"></div>
+    <button class="btn btn-dark btn-block" data-close>Listo</button>`, (el, close) => {
+    el.querySelectorAll('.done-btn').forEach((b) => b.onclick = async () => {
+      if (b.classList.contains('done')) return;
+      const t = due[Number(b.dataset.i)];
+      await logCare(t.plant, t.kind);
+      b.classList.add('done');
+    });
+    el.querySelector('[data-close]').onclick = () => { close(); router(); };
+  });
+}
+
+// ---------------- Formulario de mata ----------------
+async function viewForm(id, q = {}) {
+  const editing = id ? await db.get('plants', id) : null;
+  if (id && !editing) { location.hash = '#/'; return; }
+  const species = await allSpecies();
+  const preSp = q.species ? species.find((s) => s.id === q.species) : null;
+  const p = editing || {
+    name: preSp ? preSp.name : '', speciesId: preSp?.id || '', location: '', light: preSp ? Math.max(...preSp.levels) : 2,
+    waterEvery: preSp?.waterDays || 7, feedEvery: preSp?.feedDays || 30, notes: '', photoId: q.photo || state.pendingScan?.photoId || null,
+  };
+  let photoId = p.photoId;
+  let lightSel = p.light ?? 2;
+  let lastSel = editing ? null : 'today';
+
+  const opts = species.map((s) => `<option value="${s.id}" ${s.id === p.speciesId ? 'selected' : ''}>${esc(s.name)} — ${esc(s.latin)}</option>`).join('');
+
+  render(`${backBar(editing ? `#/mata/${id}` : '#/')}
+    <h1 class="page-title">${editing ? 'Editar mata' : 'Nueva mata'}</h1>
+    <p class="page-sub">${editing ? 'Ajusta lo que necesites.' : 'Llena lo que sepas; lo demás lo puedes completar después.'}</p>
+    <div class="field"><div class="photo-pick" data-photo>${photoId ? `<img src="${await photoURL(photoId)}" alt="">` : `<div class="ph-inner">${I.camera}<span>Agregar foto</span></div>`}</div></div>
+    <div class="field"><label for="f-name">Nombre o apodo</label><input id="f-name" class="input" value="${esc(p.name)}" placeholder="Ej: La monstera de la sala" maxlength="60"></div>
+    <div class="field"><label for="f-sp">Especie</label>
+      <select id="f-sp" class="input"><option value="">No sé / la escaneo después</option>${opts}<option value="__new">Otra especie…</option></select>
+      <input id="f-spnew" class="input" placeholder="Nombre de la especie" hidden>
+      <span class="hint" id="f-sphint"></span></div>
+    <div class="field"><label for="f-loc">¿Dónde está?</label><input id="f-loc" class="input" list="locs" value="${esc(p.location || '')}" placeholder="Sala, balcón, ventana…" maxlength="40">
+      <datalist id="locs"><option>Sala</option><option>Habitación</option><option>Balcón</option><option>Cocina</option><option>Baño</option><option>Estudio</option><option>Patio</option><option>Terraza</option></datalist></div>
+    <div class="field"><span class="label">Luz que recibe</span><div class="seg" id="f-light">${LIGHT_LEVELS.map((l, i) => `<button type="button" data-v="${i}" class="${i === lightSel ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    <div class="two">
+      <div class="field"><span class="label">Regar cada</span><div class="stepper"><button type="button" data-step="w:-1">−</button><input id="f-w" inputmode="numeric" value="${p.waterEvery}"><button type="button" data-step="w:1">+</button></div><span class="hint">días</span></div>
+      <div class="field"><span class="label">Abonar cada</span><div class="stepper"><button type="button" data-step="f:-5">−</button><input id="f-f" inputmode="numeric" value="${p.feedEvery || 0}"><button type="button" data-step="f:5">+</button></div><span class="hint">días (0 = no avisar)</span></div>
+    </div>
+    ${editing ? '' : `<div class="field"><span class="label">¿Cuándo la regaste por última vez?</span><div class="seg" id="f-last">
+      <button type="button" data-v="today" class="on">Hoy</button><button type="button" data-v="3">Hace unos días</button><button type="button" data-v="week">Hace una semana o más</button><button type="button" data-v="none">No recuerdo</button></div></div>`}
+    <div class="field"><label for="f-notes">Notas</label><textarea id="f-notes" class="input" placeholder="Ej: me la regaló mi mamá, la trasplanté en octubre…">${esc(p.notes || '')}</textarea></div>
+    <button class="btn btn-dark btn-block" data-save>${editing ? 'Guardar cambios' : 'Guardar mata'}</button>
+    ${editing ? `<div style="height:10px"></div><button class="btn btn-danger btn-block" data-del>${I.trash} Eliminar mata</button>` : ''}`);
+  wireBack();
+
+  const spSel = $view.querySelector('#f-sp');
+  const spNew = $view.querySelector('#f-spnew');
+  const hint = $view.querySelector('#f-sphint');
+  const name = $view.querySelector('#f-name');
+  const w = $view.querySelector('#f-w');
+  const f = $view.querySelector('#f-f');
+  const showHint = () => {
+    const s = species.find((x) => x.id === spSel.value);
+    spNew.hidden = spSel.value !== '__new';
+    hint.textContent = s ? `${s.easy ? 'Fácil de cuidar. ' : ''}${s.detail}` : '';
+  };
+  spSel.onchange = () => {
+    const s = species.find((x) => x.id === spSel.value);
+    if (s) {
+      w.value = s.waterDays; f.value = s.feedDays;
+      if (!name.value.trim()) name.value = s.name;
+      const l = Math.max(...s.levels);
+      lightSel = l;
+      $view.querySelectorAll('#f-light button').forEach((b) => b.classList.toggle('on', Number(b.dataset.v) === l));
+    }
+    showHint();
+  };
+  showHint();
+
+  $view.querySelector('[data-photo]').onclick = async () => {
+    const file = await pickPhoto();
+    if (!file) return;
+    photoId = await savePhoto(file);
+    $view.querySelector('[data-photo]').innerHTML = `<img src="${await photoURL(photoId)}" alt="">`;
+  };
+  $view.querySelectorAll('#f-light button').forEach((b) => b.onclick = () => {
+    lightSel = Number(b.dataset.v);
+    $view.querySelectorAll('#f-light button').forEach((x) => x.classList.toggle('on', x === b));
+  });
+  $view.querySelectorAll('#f-last button').forEach((b) => b.onclick = () => {
+    lastSel = b.dataset.v;
+    $view.querySelectorAll('#f-last button').forEach((x) => x.classList.toggle('on', x === b));
+  });
+  $view.querySelectorAll('[data-step]').forEach((b) => b.onclick = () => {
+    const [k, d] = b.dataset.step.split(':');
+    const input = k === 'w' ? w : f;
+    input.value = Math.max(k === 'w' ? 1 : 0, (parseInt(input.value, 10) || 0) + Number(d));
+  });
+
+  $view.querySelector('[data-save]').onclick = async () => {
+    let speciesId = spSel.value;
+    if (speciesId === '__new') {
+      const n = spNew.value.trim();
+      if (!n) { toast('Escribe el nombre de la especie'); return; }
+      const existing = await findSpecies('', n);
+      if (existing) speciesId = existing.id;
+      else {
+        speciesId = slug(n) + '-' + uid().slice(-4);
+        await db.put('species', { id: speciesId, name: cap(n), latin: '', levels: [lightSel], easy: false, style: 'De piso', detail: 'Guía creada a mano. Escanéala para completar sus cuidados.', light: '', water: '', humidity: '', soil: '', feed: '', toxic: false, toxicNote: '', problems: [], waterDays: parseInt(w.value, 10) || 7, feedDays: parseInt(f.value, 10) || 30, source: 'manual', created: Date.now() });
+      }
+    }
+    const nm = name.value.trim() || (species.find((s) => s.id === speciesId)?.name) || 'Mi mata';
+    const now = Date.now();
+    const plant = {
+      ...(editing || { id: uid(), created: now, lastFed: null }),
+      name: nm, speciesId, location: $view.querySelector('#f-loc').value.trim(), light: lightSel,
+      waterEvery: Math.max(1, parseInt(w.value, 10) || 7), feedEvery: Math.max(0, parseInt(f.value, 10) || 0),
+      notes: $view.querySelector('#f-notes').value.trim(), photoId, demo: false,
+    };
+    if (!editing) {
+      const map = { today: now, 3: now - 3 * DAY, week: now - 8 * DAY, none: null };
+      plant.lastWatered = map[lastSel];
+      plant.lastFed = now; // empieza a contar desde hoy
+    }
+    await db.put('plants', plant);
+    if (!editing) {
+      await db.put('events', { id: uid(), plantId: plant.id, type: 'created', date: now });
+      if (plant.lastWatered) await db.put('events', { id: uid(), plantId: plant.id, type: 'water', date: plant.lastWatered });
+      if (state.pendingScan) {
+        await db.put('events', { id: uid(), plantId: plant.id, type: 'scan', date: now + 1, photoId: state.pendingScan.photoId, data: state.pendingScan.data });
+        state.pendingScan = null;
+      }
+    } else if (editing.photoId !== photoId && photoId) {
+      await db.put('events', { id: uid(), plantId: plant.id, type: 'photo', date: now, photoId });
+    }
+    updateBadge();
+    toast(editing ? 'Cambios guardados' : `${nm} ya está en tu jardín 🌱`);
+    location.hash = `#/mata/${plant.id}`;
+  };
+
+  const del = $view.querySelector('[data-del]');
+  if (del) del.onclick = async () => {
+    if (!(await confirmSheet('¿Eliminar esta mata?', 'Se borran su ficha, fotos e historial. La guía de su especie se queda.', 'Eliminar', true))) return;
+    await deletePlant(id);
+    toast('Mata eliminada');
+    location.hash = '#/';
+  };
+}
+
+async function deletePlant(id) {
+  const p = await db.get('plants', id);
+  const ev = await db.eventsFor(id);
+  for (const e of ev) { if (e.photoId) await db.del('photos', e.photoId); await db.del('events', e.id); }
+  if (p?.photoId) await db.del('photos', p.photoId);
+  await db.del('plants', id);
+  updateBadge();
+}
+
+// ---------------- Detalle de mata ----------------
+async function viewPlant(q, id) {
+  const p = await db.get('plants', id);
+  if (!p) { location.hash = '#/'; return; }
+  const sp = await speciesById(p.speciesId);
+  const events = await db.eventsFor(id);
+  const scan = events.find((e) => e.type === 'scan');
+  const photos = await photoList(p, events);
+  const wDue = nextDue(p, 'water');
+  const fDue = nextDue(p, 'feed');
+  const wl = wDue !== null ? dueLabel(daysFromToday(wDue)) : null;
+  const fl = fDue !== null ? dueLabel(daysFromToday(fDue)) : null;
+
+  let tl = '';
+  for (const e of events) {
+    const meta = EVENT[e.type] || { label: e.type, icon: I.note };
+    let body = '';
+    if (e.type === 'scan' && e.data) {
+      body = `<p><span class="chip ${statusCls(e.data.status)}">${esc(e.data.status)}</span>${e.data.trend ? ` <span class="chip">${I.trend} ${esc(e.data.trend)}</span>` : ''}</p><p>${esc(e.data.summary)}</p>`;
+      if (e.data.findings?.length) body += `<p><b>Hallazgos:</b> ${e.data.findings.map((x) => esc(x.issue)).join(', ')}</p>`;
+    }
+    if (e.note) body += `<p>${esc(e.note)}</p>`;
+    if (e.photoId) body += `<img src="${await photoURL(e.photoId)}" alt="" loading="lazy">`;
+    tl += `<div class="tl"><span class="dot ${e.type}">${meta.icon}</span><div class="card">
+      ${e.type !== 'created' ? `<button class="del" data-delev="${e.id}">Borrar</button>` : ''}
+      <div class="when">${cap(fmtDate(e.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))} · ${relDays(e.date)}</div>
+      <div class="what">${meta.label}</div>${body}</div></div>`;
+  }
+
+  render(`${backBar('#/', `<a class="icon-btn" href="#/editar/${id}" aria-label="Editar">${I.edit}</a>`)}
+    <div class="cover">${p.photoId ? `<img src="${await photoURL(p.photoId, true)}" alt="">` : plantArt(sp?.style, hashCode(p.id))}
+      <button class="btn btn-sm btn-soft cover-btn" data-cover>${I.camera} ${p.photoId ? 'Cambiar foto' : 'Agregar foto'}</button></div>
+    <div class="detail-head"><h1>${esc(p.name)}</h1>
+      <p>${sp ? `<a href="#/guia/${sp.id}">${esc(sp.name)}</a>${sp.latin ? ` · <i>${esc(sp.latin)}</i>` : ''}` : 'Especie sin definir · <a href="#/escanear?plant=' + id + '">escanéala</a>'}${p.location ? ` · ${esc(p.location)}` : ''}</p></div>
+    ${p.demo ? '<div class="banner">Esta es una mata de ejemplo.</div>' : ''}
+    <div class="care-grid">
+      <div class="care"><div class="k">${I.water} Riego · cada ${p.waterEvery} d</div><div class="v ${wl?.cls === 'danger' ? 'late' : ''}">${wl ? wl.text : '—'}</div><button class="btn btn-sm btn-soft btn-block" data-care="water">${I.check} Regué</button></div>
+      <div class="care"><div class="k">${I.feed} Abono${p.feedEvery ? ` · cada ${p.feedEvery} d` : ''}</div><div class="v ${fl?.cls === 'danger' ? 'late' : ''}">${fl ? fl.text : 'Sin aviso'}</div><button class="btn btn-sm btn-soft btn-block" data-care="feed">${I.check} Aboné</button></div>
+    </div>
+    <div class="btn-row" style="margin-top:12px">
+      <a class="btn btn-dark" href="#/escanear?plant=${id}">${I.scan} Revisar</a>
+      <button class="btn btn-soft" data-more>Más</button>
+    </div>
+    ${scan ? `<div class="section-title"><h2>Último diagnóstico</h2></div>
+      <div class="status-card ${statusCls(scan.data?.status)}"><div class="st">${statusCls(scan.data?.status) === 'ok' ? I.ok : I.alert} ${esc(scan.data?.status)}</div>
+      <p>${esc(scan.data?.summary)}</p>${scan.data?.nextSteps?.length ? `<p><b>Qué hacer:</b> ${scan.data.nextSteps.map(esc).join(' · ')}</p>` : ''}
+      <p class="small muted">${cap(relDays(scan.date))}</p></div>` : ''}
+    ${p.notes ? `<div class="section-title"><h2>Notas</h2></div><div class="card-note">${esc(p.notes)}</div>` : ''}
+    <div class="section-title"><h2>Historial</h2><span class="count">${events.length}</span><span class="spacer"></span>${photos.length >= 2 ? `<a class="btn btn-sm btn-soft" href="#/comparar/${id}">${I.compare} Comparar</a>` : ''}</div>
+    <div class="timeline">${tl || '<p class="muted">Aún no hay nada en el historial.</p>'}</div>`);
+  wireBack();
+
+  $view.querySelectorAll('[data-care]').forEach((b) => b.onclick = async () => {
+    await logCare(p, b.dataset.care);
+    toast(b.dataset.care === 'water' ? `💧 Riego anotado` : '🌱 Abono anotado');
+    router();
+  });
+  $view.querySelector('[data-cover]').onclick = async () => {
+    const file = await pickPhoto(); if (!file) return;
+    const pid = await savePhoto(file);
+    p.photoId = pid; await db.put('plants', p);
+    await db.put('events', { id: uid(), plantId: id, type: 'photo', date: Date.now(), photoId: pid });
+    toast('Foto guardada'); router();
+  };
+  $view.querySelector('[data-more]').onclick = () => {
+    sheet(`<h2>${esc(p.name)}</h2><p class="lead">Anota algo en su historial.</p><div class="stack">
+      <button class="btn btn-soft btn-block" data-a="note">${I.note} Escribir una nota</button>
+      <button class="btn btn-soft btn-block" data-a="photo">${I.camera} Agregar foto de progreso</button>
+      <button class="btn btn-soft btn-block" data-a="turn">${I.turn} Giré la maceta</button>
+      <button class="btn btn-soft btn-block" data-a="past">${I.water} Anotar un riego de otro día</button>
+      ${photos.length >= 2 ? `<a class="btn btn-soft btn-block" href="#/comparar/${id}">${I.compare} Comparar antes y después</a>` : ''}
+      <a class="btn btn-soft btn-block" href="#/asistente?plant=${id}">${I.chat} Preguntar al asistente</a>
+    </div>`, (el, close) => {
+      el.querySelectorAll('a').forEach((a) => a.addEventListener('click', close));
+      el.querySelector('[data-a="note"]').onclick = () => { close(); noteSheet(p); };
+      el.querySelector('[data-a="photo"]').onclick = async () => {
+        close(); const file = await pickPhoto(); if (!file) return;
+        const pid = await savePhoto(file);
+        await db.put('events', { id: uid(), plantId: id, type: 'photo', date: Date.now(), photoId: pid });
+        toast('Foto agregada al historial'); router();
+      };
+      el.querySelector('[data-a="turn"]').onclick = async () => {
+        close(); await db.put('events', { id: uid(), plantId: id, type: 'turn', date: Date.now() }); toast('Anotado'); router();
+      };
+      el.querySelector('[data-a="past"]').onclick = () => { close(); pastWaterSheet(p); };
+    });
+  };
+  $view.querySelectorAll('[data-delev]').forEach((b) => b.onclick = async () => {
+    if (!(await confirmSheet('¿Borrar este registro?', 'Se quitará del historial de la mata.', 'Borrar', true))) return;
+    const ev = await db.get('events', b.dataset.delev);
+    if (ev?.photoId && ev.photoId !== p.photoId) await db.del('photos', ev.photoId);
+    await db.del('events', b.dataset.delev);
+    await recomputeLast(p.id);
+    router();
+  });
+}
+
+async function recomputeLast(plantId) {
+  const p = await db.get('plants', plantId);
+  const ev = await db.eventsFor(plantId);
+  const w = ev.find((e) => e.type === 'water');
+  const f = ev.find((e) => e.type === 'feed');
+  p.lastWatered = w ? w.date : null;
+  p.lastFed = f ? f.date : p.created;
+  await db.put('plants', p);
+  updateBadge();
+}
+
+function noteSheet(p) {
+  sheet(`<h2>Nota para ${esc(p.name)}</h2><p class="lead">Ej: salió una hoja nueva, la cambié de maceta, vi bichitos…</p>
+    <textarea class="input" id="n-text" placeholder="Escribe aquí"></textarea><div style="height:12px"></div>
+    <button class="btn btn-dark btn-block" data-ok>Guardar nota</button>`, (el, close) => {
+    const t = el.querySelector('#n-text'); setTimeout(() => t.focus(), 250);
+    el.querySelector('[data-ok]').onclick = async () => {
+      if (!t.value.trim()) return;
+      await db.put('events', { id: uid(), plantId: p.id, type: 'note', date: Date.now(), note: t.value.trim() });
+      close(); toast('Nota guardada'); router();
+    };
+  });
+}
+
+function pastWaterSheet(p) {
+  const max = new Date().toISOString().slice(0, 10);
+  sheet(`<h2>¿Qué día la regaste?</h2><p class="lead">Brote recalcula el próximo riego desde esa fecha.</p>
+    <input type="date" class="input" id="d" max="${max}" value="${max}"><div style="height:12px"></div>
+    <button class="btn btn-dark btn-block" data-ok>Anotar riego</button>`, (el, close) => {
+    el.querySelector('[data-ok]').onclick = async () => {
+      const v = el.querySelector('#d').value; if (!v) return;
+      const [y, m, d] = v.split('-').map(Number);
+      const when = new Date(y, m - 1, d, 12).getTime();
+      await db.put('events', { id: uid(), plantId: p.id, type: 'water', date: when });
+      await recomputeLast(p.id);
+      close(); toast('Riego anotado'); router();
+    };
+  });
+}
+
+async function photoList(p, events) {
+  const list = events.filter((e) => e.photoId).map((e) => ({ id: e.photoId, date: e.date }));
+  if (p.photoId && !list.some((x) => x.id === p.photoId)) list.push({ id: p.photoId, date: p.created });
+  return list.sort((a, b) => a.date - b.date);
+}
+
+// ---------------- Comparar ----------------
+async function viewCompare(q, id) {
+  const p = await db.get('plants', id);
+  if (!p) { location.hash = '#/'; return; }
+  const photos = await photoList(p, await db.eventsFor(id));
+  if (photos.length < 2) { location.hash = `#/mata/${id}`; return; }
+  let a = 0, b = photos.length - 1, pick = 'a';
+  const urls = await Promise.all(photos.map((x) => photoURL(x.id, true)));
+  const thumbs = await Promise.all(photos.map((x) => photoURL(x.id)));
+
+  const draw = () => {
+    render(`${backBar(`#/mata/${id}`)}
+      <h1 class="page-title">Antes y después</h1>
+      <p class="page-sub">${esc(p.name)} · desliza para comparar</p>
+      <div class="compare" id="cmp"><img src="${urls[a]}" alt="Antes"><img class="after" src="${urls[b]}" alt="Después"><div class="handle"></div>
+        <span class="lbl" style="left:12px">${cap(fmtDate(photos[a].date))}</span><span class="lbl" style="right:12px">${cap(fmtDate(photos[b].date))}</span></div>
+      <div class="tabs2" style="margin-top:16px"><button data-p="a" class="${pick === 'a' ? 'on' : ''}">Elegir “antes”</button><button data-p="b" class="${pick === 'b' ? 'on' : ''}">Elegir “después”</button></div>
+      <div class="thumbs">${thumbs.map((t, i) => `<button data-i="${i}" class="${i === a ? 'a' : i === b ? 'b' : ''}"><img src="${t}" alt=""></button>`).join('')}</div>
+      <p class="hint">${plural(Math.max(0, daysFromToday(photos[b].date) - daysFromToday(photos[a].date)), 'día', 'días')} entre las dos fotos.</p>`);
+    wireBack();
+    const cmp = $view.querySelector('#cmp');
+    const after = cmp.querySelector('.after');
+    const handle = cmp.querySelector('.handle');
+    const move = (x) => {
+      const r = cmp.getBoundingClientRect();
+      const pct = Math.min(100, Math.max(0, ((x - r.left) / r.width) * 100));
+      after.style.clipPath = `inset(0 0 0 ${pct}%)`; handle.style.left = pct + '%';
+    };
+    cmp.addEventListener('pointerdown', (e) => { cmp.setPointerCapture(e.pointerId); move(e.clientX); });
+    cmp.addEventListener('pointermove', (e) => { if (e.buttons || e.pointerType === 'touch') move(e.clientX); });
+    $view.querySelectorAll('[data-p]').forEach((x) => x.onclick = () => { pick = x.dataset.p; draw(); });
+    $view.querySelectorAll('.thumbs button').forEach((x) => x.onclick = () => { const i = Number(x.dataset.i); if (pick === 'a') a = i; else b = i; draw(); });
+  };
+  draw();
+}
+
+// ---------------- Agenda ----------------
+async function viewAgenda() {
+  const list = await plants();
+  if (!list.length) {
+    render(`<h1 class="page-title" style="margin-top:14px">Agenda</h1><p class="page-sub">Aquí verás qué toca regar y abonar.</p>
+      <div class="empty"><h3>Aún no hay matas</h3><p>Agrega tu primera mata y Brote arma el calendario según su especie.</p><a class="btn btn-dark" href="#/nueva">${I.plus} Añadir mata</a></div>`);
+    return;
+  }
+  const all = await tasks(14);
+  const groups = { late: [], today: [], tomorrow: [], soon: [] };
+  for (const t of all) {
+    if (t.days < 0) groups.late.push(t);
+    else if (t.days === 0) groups.today.push(t);
+    else if (t.days === 1) groups.tomorrow.push(t);
+    else groups.soon.push(t);
+  }
+  const row = async (t, i) => `<div class="row">
+    <div class="thumb">${await plantImg(t.plant)}</div>
+    <div class="grow"><div class="title">${TASK_TEXT[t.kind]} ${esc(t.plant.name)}</div>
+    <div class="sub">${t.kind === 'water' ? '💧' : '🌱'} ${t.days > 1 ? cap(fmtDate(t.due, { weekday: 'long', day: 'numeric' })) + ' · ' : ''}cada ${t.kind === 'water' ? t.plant.waterEvery : t.plant.feedEvery} días${t.plant.location ? ' · ' + esc(t.plant.location) : ''}</div></div>
+    <button class="done-btn" data-i="${i}" aria-label="Marcar ${TASK_TEXT[t.kind].toLowerCase()} como hecho">${I.check}</button></div>`;
+  const block = async (label, arr, cls = '') => {
+    if (!arr.length) return '';
+    let rows = '';
+    for (const t of arr) rows += await row(t, all.indexOf(t));
+    return `<div class="group-label ${cls}">${label}</div><div class="list">${rows}</div>`;
+  };
+
+  const recent = [];
+  for (const p of list) for (const e of (await db.eventsFor(p.id)).filter((x) => x.type === 'water' || x.type === 'feed').slice(0, 3)) recent.push({ ...e, plant: p });
+  recent.sort((x, y) => y.date - x.date);
+
+  render(`<h1 class="page-title" style="margin-top:14px">Agenda</h1>
+    <p class="page-sub">${groups.late.length + groups.today.length ? `${plural(groups.late.length + groups.today.length, 'cuidado', 'cuidados')} para hoy.` : 'Hoy no hay nada pendiente. 🌿'} Toca el círculo cuando lo hagas.</p>
+    ${await block('Atrasado', groups.late, 'danger')}${await block('Hoy', groups.today)}${await block('Mañana', groups.tomorrow)}${await block('Próximos días', groups.soon)}
+    ${!all.length ? '<div class="card-note">Nada en las próximas dos semanas.</div>' : ''}
+    ${recent.length ? `<div class="group-label">Hecho recientemente</div><div class="list">${recent.slice(0, 8).map((e) => `<div class="row"><span class="ico ${e.type}">${e.type === 'water' ? I.water : I.feed}</span><div class="grow"><div class="title">${EVENT[e.type].label} · ${esc(e.plant.name)}</div><div class="sub">${cap(relDays(e.date))}</div></div></div>`).join('')}</div>` : ''}`);
+
+  $view.querySelectorAll('.done-btn').forEach((b) => b.onclick = async () => {
+    if (b.classList.contains('done')) return;
+    const t = all[Number(b.dataset.i)];
+    b.classList.add('done');
+    await logCare(t.plant, t.kind);
+    toast(t.kind === 'water' ? `💧 ${t.plant.name} regada` : `🌱 ${t.plant.name} abonada`);
+    setTimeout(router, 600);
+  });
+}
+
+// ---------------- Escáner ----------------
+async function viewScan(q = {}) {
+  if (q.plant && (!state.scan || state.scan.plantId !== q.plant || state.scan.result)) {
+    state.scan = { plantId: q.plant, photoId: null, result: null };
+    history.replaceState(null, '', '#/escanear');
+  }
+  if (!state.scan) state.scan = { plantId: null, photoId: null, result: null };
+  const s = state.scan;
+  const key = await getKey();
+  const list = await plants();
+
+  if (s.result) return renderScanResult();
+
+  const preview = s.photoId ? `<img src="${await photoURL(s.photoId, true)}" alt="">` : `<div class="scan-empty">${I.scan}<p>Apunta a la mata entera o a la hoja que te preocupa, con buena luz.</p></div>`;
+  const plantChips = list.length ? `<div class="field" style="margin-top:16px"><span class="label">¿Cuál de tus matas es?</span><div class="seg" id="s-plant">
+      <button type="button" data-v="" class="${!s.plantId ? 'on' : ''}">Nueva / no sé</button>
+      ${list.map((p) => `<button type="button" data-v="${p.id}" class="${s.plantId === p.id ? 'on' : ''}">${esc(p.name)}</button>`).join('')}</div>
+      <span class="hint">Si eliges una, Brote la compara con sus revisiones anteriores y la guarda en su historial.</span></div>` : '';
+
+  render(`<h1 class="page-title" style="margin-top:14px">Escanear mata</h1>
+    <p class="page-sub">Identifica la especie y revisa cómo está: riego, luz, plagas y más.</p>
+    ${key ? '' : keySetupCard()}
+    <div class="scan-stage" id="stage"><div class="scan-frame"><i></i><i></i><i></i><i></i></div>${preview}</div>
+    ${plantChips}
+    <div class="btn-row" style="margin-top:14px">
+      ${s.photoId ? `<button class="btn btn-soft" data-retake>${I.camera} Otra foto</button><button class="btn btn-dark" data-analyze ${key ? '' : 'disabled'}>${I.scan} Analizar</button>`
+        : `<button class="btn btn-dark" data-cam>${I.camera} Tomar foto</button><button class="btn btn-soft" data-gal>${I.image} Galería</button>`}
+    </div>`);
+
+  wireKeySetup(() => router());
+  const cam = document.getElementById('file-camera');
+  const gal = document.getElementById('file-gallery');
+  const take = (input) => {
+    input.value = '';
+    input.onchange = async () => {
+      const file = input.files[0]; if (!file) return;
+      s.photoId = await savePhoto(file);
+      router();
+    };
+    input.click();
+  };
+  const c = $view.querySelector('[data-cam]'); if (c) c.onclick = () => take(cam);
+  const g = $view.querySelector('[data-gal]'); if (g) g.onclick = () => take(gal);
+  const r = $view.querySelector('[data-retake]'); if (r) r.onclick = () => take(cam);
+  $view.querySelectorAll('#s-plant button').forEach((b) => b.onclick = () => {
+    s.plantId = b.dataset.v || null;
+    $view.querySelectorAll('#s-plant button').forEach((x) => x.classList.toggle('on', x === b));
+  });
+  const a = $view.querySelector('[data-analyze]');
+  if (a) a.onclick = runAnalysis;
+}
+
+async function runAnalysis() {
+  const s = state.scan;
+  const stage = $view.querySelector('#stage');
+  stage.insertAdjacentHTML('beforeend', '<div class="scan-line"></div><div class="scan-status" id="st">Mirando las hojas…</div>');
+  $view.querySelectorAll('.btn').forEach((b) => b.setAttribute('disabled', ''));
+  const msgs = ['Mirando las hojas…', 'Identificando la especie…', 'Revisando riego y luz…', 'Buscando plagas…', 'Preparando recomendaciones…'];
+  let i = 0;
+  const timer = setInterval(() => { const st = document.getElementById('st'); if (st) st.textContent = msgs[++i % msgs.length]; }, 1700);
+  try {
+    const plant = s.plantId ? await db.get('plants', s.plantId) : null;
+    const species = plant ? await speciesById(plant.speciesId) : null;
+    const recent = plant ? (await db.eventsFor(plant.id)).filter((e) => e.type === 'scan').slice(0, 3) : [];
+    s.hadPrevious = recent.length > 0;
+    const known = (await allSpecies()).map((x) => x.name);
+    const result = await analyzePhoto(await photoBase64(s.photoId), { plant, species, recent, knownSpecies: known });
+    clearInterval(timer);
+    if (!s.hadPrevious) result.trend = '';
+    if (result.isPlant === false) {
+      toast('No veo una mata en la foto. Intenta de nuevo.');
+      s.photoId = null; router(); return;
+    }
+    s.result = result;
+    s.species = await ensureSpeciesFromScan(result);
+    s.saved = false;
+    if (plant) {
+      await saveScanTo(plant, s);
+      if (!plant.speciesId) { plant.speciesId = s.species.id; await db.put('plants', plant); }
+    }
+    renderScanResult();
+  } catch (e) {
+    clearInterval(timer);
+    console.error(e);
+    if (e.code === 'nokey' || e.code === 'key') { toast(e.message); router(); return; }
+    const st = document.getElementById('st');
+    if (st) st.textContent = e.message;
+    $view.querySelector('.scan-line')?.remove();
+    $view.querySelectorAll('.btn').forEach((b) => b.removeAttribute('disabled'));
+  }
+}
+
+async function saveScanTo(plant, s) {
+  await db.put('events', { id: uid(), plantId: plant.id, type: 'scan', date: Date.now(), photoId: s.photoId, data: scanData(s.result) });
+  s.saved = plant.id;
+}
+
+function scanData(r) {
+  return { commonName: r.commonName, latin: r.latin, status: r.status, summary: r.summary, trend: r.trend || '', findings: r.findings || [], nextSteps: r.nextSteps || [], confidence: r.confidence };
+}
+
+async function renderScanResult() {
+  const s = state.scan;
+  const r = s.result;
+  const sp = s.species;
+  const cls = statusCls(r.status);
+  const savedPlant = s.saved ? await db.get('plants', s.saved) : null;
+  const list = await plants();
+  const trendTxt = { mejora: '📈 Va mejorando respecto a la revisión anterior', igual: '➡️ Sigue igual que en la revisión anterior', empeora: '📉 Está peor que en la revisión anterior' }[r.trend] || '';
+
+  render(`<div class="topbar"><button class="back" data-new>${I.back} Nuevo escaneo</button></div>
+    <div class="result-head"><div class="thumb"><img src="${await photoURL(s.photoId)}" alt=""></div>
+      <div><h1>${esc(cap(r.commonName || 'Mata'))}</h1><p>${esc(r.latin || '')}${r.confidence ? ` · confianza ${esc(r.confidence)}` : ''}</p></div></div>
+    <div class="status-card ${cls}"><div class="st">${cls === 'ok' ? I.ok : I.alert} ${esc(r.status || 'Revisión')}</div>
+      <p>${esc(r.summary || '')}</p>${trendTxt ? `<p><b>${trendTxt}</b></p>` : ''}</div>
+    ${savedPlant ? `<div class="banner green">${I.check}<span>Guardado en el historial de <b>${esc(savedPlant.name)}</b>.</span></div>` : ''}
+    ${(r.findings || []).length ? `<div class="section-title"><h2>Lo que veo</h2></div>${r.findings.map((f) => `<div class="finding"><h3>${esc(cap(f.issue))}</h3><div class="ev">${esc(f.evidence)}</div><div class="ac">${I.check}<span>${esc(f.action)}</span></div></div>`).join('')}` : ''}
+    ${(r.nextSteps || []).length ? `<div class="section-title"><h2>Qué hacer ahora</h2></div><ol class="steps">${r.nextSteps.map((x, i) => `<li><b>${i + 1}</b><span>${esc(x)}</span></li>`).join('')}</ol>` : ''}
+    <div class="section-title"><h2>Cuidados</h2></div>
+    <div class="info-block">${careRows(sp)}</div>
+    <div class="stack" style="margin-top:18px">
+      ${savedPlant ? `<a class="btn btn-dark btn-block" href="#/mata/${savedPlant.id}">Ver a ${esc(savedPlant.name)}</a><button class="btn btn-soft btn-block" data-cover>${I.image} Usar como foto principal</button>`
+        : `<button class="btn btn-dark btn-block" data-addnew>${I.plus} Agregar como mata nueva</button>
+           ${list.length ? `<button class="btn btn-soft btn-block" data-attach>${I.sprout} Es una de mis matas</button>` : ''}`}
+      <a class="btn btn-soft btn-block" href="#/guia/${sp.id}">Ver guía de ${esc(sp.name)}</a>
+      <a class="btn btn-ghost btn-block" href="#/asistente">${I.chat} Preguntar algo más</a>
+    </div>
+    <p class="legal">Diagnóstico orientativo hecho por IA a partir de una foto. Si la mata empeora rápido, confírmalo en un vivero.</p>`);
+
+  $view.querySelector('[data-new]').onclick = () => { state.scan = null; router(); };
+  const cov = $view.querySelector('[data-cover]');
+  if (cov) cov.onclick = async () => { savedPlant.photoId = s.photoId; await db.put('plants', savedPlant); toast('Foto principal actualizada'); };
+  const add = $view.querySelector('[data-addnew]');
+  if (add) add.onclick = () => {
+    state.pendingScan = { photoId: s.photoId, data: scanData(r) };
+    state.scan = null;
+    location.hash = `#/nueva?species=${encodeURIComponent(sp.id)}&photo=${s.photoId}`;
+  };
+  const att = $view.querySelector('[data-attach]');
+  if (att) att.onclick = () => {
+    sheet(`<h2>¿Cuál es?</h2><p class="lead">La revisión se guardará en su historial.</p><div class="list">${list.map((p) => `<button class="row" style="width:100%;border:0;background:none;text-align:left;cursor:pointer" data-p="${p.id}"><div class="grow"><div class="title">${esc(p.name)}</div><div class="sub">${esc(p.location || '')}</div></div></button>`).join('')}</div>`, (el, close) => {
+      el.querySelectorAll('[data-p]').forEach((b) => b.onclick = async () => {
+        const p = await db.get('plants', b.dataset.p);
+        await saveScanTo(p, s);
+        if (!p.speciesId) { p.speciesId = sp.id; await db.put('plants', p); }
+        close(); toast(`Guardado en ${p.name}`); renderScanResult();
+      });
+    });
+  };
+}
+
+function careRows(sp) {
+  const rows = [
+    [I.sun, 'Luz', sp.light || (sp.levels || []).map((l) => LIGHT_LEVELS[l]).join(', ')],
+    [I.water, 'Riego', `${sp.water || ''}${sp.waterDays ? ` <span class="muted">(cada ~${sp.waterDays} días)</span>` : ''}`],
+    [I.drop2, 'Humedad', sp.humidity],
+    [I.soil, 'Sustrato', sp.soil],
+    [I.feed, 'Abono', sp.feed],
+    [I.paw, 'Mascotas', sp.toxicNote || (sp.toxic ? 'Tóxica para mascotas.' : '')],
+  ].filter((r) => r[2]);
+  let html = rows.map(([ic, k, v]) => `<div class="info-row"><span class="ico">${ic}</span><div><div class="k">${k}</div><div class="v">${k === 'Riego' ? v : esc(v)}</div></div></div>`).join('');
+  if (sp.problems?.length) html += `<div class="info-row"><span class="ico">${I.bug}</span><div><div class="k">Problemas comunes</div><div class="v">${sp.problems.map((x) => `• ${esc(x)}`).join('<br>')}</div></div></div>`;
+  return html || '<div class="info-row"><div class="v muted">Escanéala para completar sus cuidados.</div></div>';
+}
+
+function keySetupCard() {
+  return `<div class="card-note" style="margin-bottom:16px" id="keycard">
+    <h3>Activa el escáner (gratis)</h3>
+    <p class="small">Brote usa Gemini de Google para identificar y revisar tus matas. Es gratis y solo se configura una vez:</p>
+    <ol class="small">
+      <li>Abre <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener"><b>aistudio.google.com/app/apikey</b></a> e inicia sesión con tu cuenta de Google.</li>
+      <li>Toca <b>Create API key</b> y cópiala.</li>
+      <li>Pégala aquí abajo.</li>
+    </ol>
+    <div style="display:flex;gap:8px;margin-top:10px"><input class="input" id="k-in" placeholder="Pega tu clave aquí" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="btn btn-dark" data-savekey>Guardar</button></div>
+    <p class="hint" style="margin-top:8px">La clave se queda solo en este celular. No necesitas tarjeta ni suscripción.</p></div>`;
+}
+
+function wireKeySetup(after) {
+  const b = $view.querySelector('[data-savekey]');
+  if (!b) return;
+  b.onclick = async () => {
+    const v = $view.querySelector('#k-in').value.trim();
+    if (v.length < 20) { toast('Esa clave parece incompleta'); return; }
+    await db.set('apiKey', v);
+    await db.set('model', null);
+    toast('¡Listo! El escáner está activo');
+    after && after();
+  };
+}
+
+// ---------------- Guías ----------------
+async function viewGuides() {
+  const species = await allSpecies();
+  const list = await plants();
+  const counts = {};
+  list.forEach((p) => { if (p.speciesId) counts[p.speciesId] = (counts[p.speciesId] || 0) + 1; });
+  const favs = new Set(await db.setting('favorites', []));
+  const mine = species.filter((s) => counts[s.id] || s.source !== 'catalog' || favs.has(s.id));
+  if (!mine.length && state.guideTab === 'mine') state.guideTab = 'all';
+
+  render(`<h1 class="page-title" style="margin-top:14px">Guías</h1>
+    <p class="page-sub">Una tarjeta por especie con todo lo que necesita.</p>
+    <div class="tabs2"><button data-t="mine" class="${state.guideTab === 'mine' ? 'on' : ''}">Mis especies</button><button data-t="all" class="${state.guideTab === 'all' ? 'on' : ''}">Todas (${species.length})</button></div>
+    <div class="search">${I.search}<input class="input" id="g-q" placeholder="Buscar por nombre…" autocomplete="off"></div>
+    <div id="g-list"></div>
+    <a class="btn btn-soft btn-block" href="#/encuentra" style="margin-top:8px">${I.sprout} Encuentra la mata ideal para tu espacio</a>`);
+
+  const draw = async () => {
+    const qv = $view.querySelector('#g-q').value.trim().toLowerCase();
+    const base = state.guideTab === 'mine' ? mine : species;
+    const items = base.filter((s) => !qv || s.name.toLowerCase().includes(qv) || s.latin.toLowerCase().includes(qv));
+    let html = '';
+    for (const s of items) html += await guideCard(s, counts[s.id], favs.has(s.id));
+    $view.querySelector('#g-list').innerHTML = html || `<div class="empty"><h3>${state.guideTab === 'mine' ? 'Aún no tienes especies' : 'Sin resultados'}</h3><p>${state.guideTab === 'mine' ? 'Cuando agregues o escanees matas, sus guías aparecen aquí.' : 'Prueba con otro nombre o escanea la mata para crear su guía.'}</p></div>`;
+    wireHearts($view, favs);
+  };
+  $view.querySelectorAll('[data-t]').forEach((b) => b.onclick = () => { state.guideTab = b.dataset.t; viewGuides(); });
+  $view.querySelector('#g-q').oninput = draw;
+  draw();
+}
+
+async function guideCard(s, count, fav) {
+  return `<a class="guide-card" href="#/guia/${s.id}"><div class="art">${await speciesImg(s)}</div>
+    <div style="min-width:0"><h3>${esc(s.name)}</h3><div class="lat">${esc(s.latin)}</div>
+    <div class="tags">${count ? `<span class="chip ok">Tienes ${count}</span>` : ''}${s.easy ? '<span class="chip">Fácil</span>' : ''}<span class="chip">${esc(s.style)}</span>${s.toxic ? '<span class="chip warn">Tóxica mascotas</span>' : ''}${s.source === 'ia' ? '<span class="chip">Del escáner</span>' : ''}</div></div>
+    <button class="heart ${fav ? 'on' : ''}" data-fav="${s.id}" aria-label="Favorita ${esc(s.name)}">${I.heart}</button></a>`;
+}
+
+function wireHearts(root, favs) {
+  root.querySelectorAll('[data-fav]').forEach((b) => b.onclick = async (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const id = b.dataset.fav;
+    if (favs.has(id)) favs.delete(id); else favs.add(id);
+    await db.set('favorites', [...favs]);
+    b.classList.toggle('on', favs.has(id));
+  });
+}
+
+async function viewGuide(q, id) {
+  const sp = await speciesById(id);
+  if (!sp) { location.hash = '#/guias'; return; }
+  const mine = (await plants()).filter((p) => p.speciesId === id);
+  const favs = new Set(await db.setting('favorites', []));
+  let mineHtml = '';
+  for (const p of mine) mineHtml += `<a class="row" href="#/mata/${p.id}"><div class="thumb">${await plantImg(p)}</div><div class="grow"><div class="title">${esc(p.name)}</div><div class="sub">${esc(p.location || '')}</div></div></a>`;
+
+  render(`${backBar('#/guias', `<button class="heart ${favs.has(id) ? 'on' : ''}" data-fav="${id}" aria-label="Favorita">${I.heart}</button>`)}
+    <div class="cover" style="aspect-ratio:16/11">${await speciesImg(sp)}</div>
+    <div class="detail-head"><h1>${esc(sp.name)}</h1><p><i>${esc(sp.latin)}</i></p></div>
+    <div class="tags" style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 14px">${sp.easy ? '<span class="chip ok">Fácil de cuidar</span>' : '<span class="chip">Requiere atención</span>'}<span class="chip">${esc(sp.style)}</span>${(sp.levels || []).map((l) => `<span class="chip">${I.sun} ${LIGHT_LEVELS[l]}</span>`).join('')}${sp.toxic ? '<span class="chip warn">Tóxica para mascotas</span>' : '<span class="chip ok">Segura con mascotas</span>'}</div>
+    ${sp.detail ? `<p style="line-height:1.55;margin:0 0 16px">${esc(sp.detail)}</p>` : ''}
+    <div class="info-block">${careRows(sp)}</div>
+    ${mine.length ? `<div class="section-title"><h2>Tus matas</h2><span class="count">${mine.length}</span></div><div class="list">${mineHtml}</div>` : ''}
+    <div class="stack" style="margin-top:18px">
+      <a class="btn btn-dark btn-block" href="#/nueva?species=${encodeURIComponent(id)}">${I.plus} Agregar una ${esc(sp.name.toLowerCase())}</a>
+      ${sp.ncsu ? `<a class="btn btn-soft btn-block" href="${ncsuLink(sp.latin)}" target="_blank" rel="noopener">${I.link} Consultar ficha de NC State</a>` : ''}
+    </div>
+    ${sp.source === 'ia' ? '<p class="legal">Guía creada por el escáner de Brote con IA.</p>' : ''}`);
+  wireBack();
+  wireHearts($view, favs);
+}
+
+// ---------------- Encuentra tu mata ----------------
+async function viewFinder() {
+  const f = state.finder;
+  const species = await allSpecies();
+  const favs = new Set(await db.setting('favorites', []));
+  const matches = species.filter((p) => f.fav ? favs.has(p.id) : ((p.levels || []).includes(f.level) && (f.shape === 'Todas' || p.style === f.shape) && (!f.easy || p.easy)));
+  let cards = '';
+  for (const s of matches) cards += await guideCard(s, 0, favs.has(s.id));
+  const emptyMsg = f.fav ? 'Toca el corazón de una mata para guardarla.' : f.level === 0 ? 'En oscuridad total necesitarás una lámpara de cultivo o cambiar la mata de lugar.' : 'Prueba otra forma o ajusta el filtro de cuidado.';
+
+  render(`${backBar('#/')}
+    <h1 class="page-title">Encuentra tu mata</h1>
+    <p class="page-sub">Filtra según tu espacio o pídele ideas al experto.</p>
+    <div class="tabs2"><button data-v="0" class="${!f.fav ? 'on' : ''}">Para mi espacio</button><button data-v="1" class="${f.fav ? 'on' : ''}">Favoritas</button></div>
+    ${!f.fav ? `<div class="filters">
+      <div class="frow"><span style="display:flex;gap:6px;align-items:center"><span style="width:20px">${I.sun}</span> Luz</span><select class="input" id="fl">${LIGHT_LEVELS.map((l, i) => `<option value="${i}" ${i === f.level ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="frow"><span style="display:flex;gap:6px;align-items:center"><span style="width:20px">${I.leaf}</span> Forma</span><select class="input" id="fs">${SHAPES.map((s) => `<option ${s === f.shape ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
+      <div class="frow"><span>A veces olvido regar</span><button class="switch ${f.easy ? 'on' : ''}" id="fe" aria-label="A veces olvido regar"></button></div>
+    </div>` : ''}
+    ${matches.length ? cards : `<div class="card-note">${emptyMsg}</div>`}
+    <div class="section-title"><h2>Pregúntale al experto</h2></div>
+    <div class="card-note"><p class="small" style="margin:0 0 10px">Describe tu espacio y te recomienda matas que funcionen ahí.</p>
+      <textarea class="input" id="fr" placeholder="Ej: apartamento en Bogotá, ventana al occidente, tengo un gato y viajo seguido"></textarea>
+      <div style="height:10px"></div><button class="btn btn-dark btn-block" data-rec>${I.sprout} Recomiéndame</button><div id="rec-out"></div></div>`);
+  wireBack();
+  wireHearts($view, favs);
+  $view.querySelectorAll('.tabs2 button').forEach((b) => b.onclick = () => { f.fav = b.dataset.v === '1'; viewFinder(); });
+  const fl = $view.querySelector('#fl'); if (fl) fl.onchange = () => { f.level = Number(fl.value); viewFinder(); };
+  const fs = $view.querySelector('#fs'); if (fs) fs.onchange = () => { f.shape = fs.value; viewFinder(); };
+  const fe = $view.querySelector('#fe'); if (fe) fe.onclick = () => { f.easy = !f.easy; viewFinder(); };
+  $view.querySelector('[data-rec]').onclick = async (e) => {
+    const desc = $view.querySelector('#fr').value.trim();
+    const out = $view.querySelector('#rec-out');
+    if (!desc) { toast('Describe tu espacio primero'); return; }
+    if (!(await getKey())) { out.innerHTML = `<p class="hint" style="margin-top:10px">Primero activa el escáner con tu clave gratuita en <a href="#/ajustes">Ajustes</a>.</p>`; return; }
+    e.currentTarget.setAttribute('disabled', ''); out.innerHTML = '<p class="hint" style="margin-top:10px">Pensando…</p>';
+    try {
+      const r = await recommend(desc);
+      out.innerHTML = `<div style="margin-top:12px">${(r.items || []).map((x) => `<div class="finding"><h3>${esc(cap(x.commonName))} <span class="muted small"><i>${esc(x.latin)}</i></span></h3><div class="ev">${esc(x.why)}</div><div class="ac">${I.water}<span>${esc(x.care)}</span></div><div class="tags" style="display:flex;gap:6px;margin-top:8px">${x.easy ? '<span class="chip ok">Fácil</span>' : ''}${x.toxic ? '<span class="chip warn">Tóxica mascotas</span>' : '<span class="chip ok">Segura con mascotas</span>'}</div></div>`).join('')}</div>`;
+    } catch (err) { out.innerHTML = `<p class="hint" style="margin-top:10px">${esc(err.message)}</p>`; }
+    $view.querySelector('[data-rec]')?.removeAttribute('disabled');
+  };
+}
+
+// ---------------- Asistente ----------------
+async function gardenContext() {
+  const list = await plants();
+  const lines = [];
+  for (const p of list) {
+    const sp = await speciesById(p.speciesId);
+    const sc = await lastScan(p.id);
+    lines.push(`- ${p.name}: ${sp ? `${sp.name} (${sp.latin})` : 'especie sin definir'}; ${p.location || 'sin ubicación'}; luz ${LIGHT_LEVELS[p.light] || '?'}; riego cada ${p.waterEvery} días, último ${p.lastWatered ? relDays(p.lastWatered) : 'sin registro'}${sc ? `; última revisión (${relDays(sc.date)}): ${sc.data?.status} – ${sc.data?.summary}` : ''}`);
+  }
+  return lines.join('\n');
+}
+
+async function viewAssistant(q = {}) {
+  const chat = await db.setting('chat', []);
+  const key = await getKey();
+  const plant = q.plant ? await db.get('plants', q.plant) : null;
+  const suggestions = plant
+    ? [`¿Cómo está ${plant.name} según su historial?`, `¿Cuándo debería trasplantar a ${plant.name}?`, `¿Cómo hago esquejes de ${plant.name}?`]
+    : ['¿Por qué se ponen amarillas las hojas?', '¿Cada cuánto riego en Bogotá?', '¿Cómo saco la cochinilla de forma casera?', '¿Qué abono casero sirve?'];
+
+  render(`<div class="topbar"><a class="back" href="#/" data-back>${I.back} Volver</a>${chat.length ? '<button class="btn btn-sm btn-ghost" data-clear>Borrar chat</button>' : ''}</div>
+    <h1 class="page-title">Asistente de Brote</h1>
+    <p class="page-sub">Tu experto en matas. Conoce tu jardín y su historial.</p>
+    ${key ? '' : keySetupCard()}
+    <div class="chat" id="chat">
+      ${chat.length ? '' : `<div class="msg bot">¡Hola! Pregúntame lo que quieras sobre tus matas. También puedes mandarme una foto. 🌿</div>`}
+      ${chat.map((m) => `<div class="msg ${m.role}">${m.role === 'bot' ? md(m.text) : esc(m.text)}</div>`).join('')}
+    </div>
+    ${chat.length ? '' : `<div class="chips">${suggestions.map((s) => `<button data-sug>${esc(s)}</button>`).join('')}</div>`}
+    <div class="composer"><div class="attach-preview" id="ap" hidden></div><form id="cf">
+      <button type="button" class="icon-btn" data-attach aria-label="Adjuntar foto">${I.camera}</button>
+      <textarea id="ci" rows="1" placeholder="Escribe tu pregunta…"></textarea>
+      <button class="icon-btn send" aria-label="Enviar">${I.send}</button></form></div>`);
+  wireBack();
+  wireKeySetup(() => viewAssistant(q));
+  const chatEl = $view.querySelector('#chat');
+  const input = $view.querySelector('#ci');
+  const ap = $view.querySelector('#ap');
+  window.scrollTo(0, document.body.scrollHeight);
+  input.oninput = () => { input.style.height = 'auto'; input.style.height = Math.min(120, input.scrollHeight) + 'px'; };
+  const clear = $view.querySelector('[data-clear]');
+  if (clear) clear.onclick = async () => { await db.set('chat', []); viewAssistant(q); };
+  $view.querySelectorAll('[data-sug]').forEach((b) => b.onclick = () => { input.value = b.textContent; send(); });
+  $view.querySelector('[data-attach]').onclick = async () => {
+    const file = await pickPhoto(); if (!file) return;
+    const id = await savePhoto(file);
+    state.chatImage = id;
+    ap.hidden = false; ap.innerHTML = `<img src="${await photoURL(id)}" alt=""> Foto adjunta <button class="btn btn-sm btn-ghost" data-rm>Quitar</button>`;
+    ap.querySelector('[data-rm]').onclick = () => { state.chatImage = null; ap.hidden = true; };
+  };
+  $view.querySelector('#cf').onsubmit = (e) => { e.preventDefault(); send(); };
+
+  async function send() {
+    const text = input.value.trim();
+    if (!text && !state.chatImage) return;
+    if (!(await getKey())) { toast('Primero agrega tu clave gratuita'); return; }
+    const img = state.chatImage; state.chatImage = null; ap.hidden = true;
+    const qtext = text || '¿Cómo ves esta mata?';
+    input.value = ''; input.style.height = 'auto';
+    $view.querySelector('.chips')?.remove();
+    chatEl.insertAdjacentHTML('beforeend', `<div class="msg me">${img ? `<img src="${await photoURL(img)}" alt="">` : ''}${esc(qtext)}</div><div class="msg bot typing" id="typing">Pensando…</div>`);
+    window.scrollTo(0, document.body.scrollHeight);
+    const history = await db.setting('chat', []);
+    try {
+      const b64 = img ? await blobToBase64((await db.get('photos', img)).blob) : null;
+      const answer = await askAssistant(history, qtext, b64, await gardenContext());
+      history.push({ role: 'me', text: qtext + (img ? ' [con foto]' : '') }, { role: 'bot', text: answer });
+      await db.set('chat', history.slice(-40));
+      document.getElementById('typing').outerHTML = `<div class="msg bot">${md(answer)}</div>`;
+    } catch (err) {
+      document.getElementById('typing').outerHTML = `<div class="msg bot">${esc(err.message)}</div>`;
+    }
+    if (img) await db.del('photos', img);
+    window.scrollTo(0, document.body.scrollHeight);
+  }
+}
+
+// ---------------- Ajustes ----------------
+async function viewSettings() {
+  const key = await getKey();
+  const model = await db.setting('model', null);
+  const n = (await plants()).length;
+  let usage = '';
+  try { const est = await navigator.storage.estimate(); usage = `${(est.usage / 1048576).toFixed(1)} MB usados`; } catch (e) { /* */ }
+  const persisted = navigator.storage?.persisted ? await navigator.storage.persisted() : false;
+
+  render(`${backBar('#/')}
+    <h1 class="page-title">Ajustes</h1>
+    <p class="page-sub">Brote es gratis y sin suscripción. Tus matas, fotos e historial viven solo en este celular.</p>
+
+    <div class="section-title"><h2 style="font-size:20px">Escáner con IA</h2></div>
+    ${key ? `<div class="card-note"><p style="margin:0 0 10px">✅ Clave guardada (…${esc(key.slice(-4))})${model ? `<br><span class="small muted">Modelo: ${esc(model)}</span>` : ''}</p>
+      <div class="btn-row"><button class="btn btn-soft btn-sm" data-changekey>Cambiar clave</button><button class="btn btn-danger btn-sm" data-rmkey>Quitar</button></div></div>` : keySetupCard()}
+
+    <div class="section-title"><h2 style="font-size:20px">Copia de seguridad</h2></div>
+    <div class="card-note"><p class="small" style="margin:0 0 12px">Guarda un archivo con tus ${plural(n, 'mata', 'matas')}, fotos e historial. Sirve para pasarlas a otro celular o por si borras la app.</p>
+      <div class="btn-row"><button class="btn btn-dark btn-sm" data-export>${I.download} Exportar</button><button class="btn btn-soft btn-sm" data-import>${I.upload} Importar</button></div>
+      <input type="file" id="imp" accept="application/json,.json" hidden>
+      <p class="hint" style="margin-top:10px">${usage}${persisted ? ' · almacenamiento protegido' : ''}</p></div>
+
+    <div class="section-title"><h2 style="font-size:20px">Instalar en el celular</h2></div>
+    <div class="card-note small">${isStandalone() ? '✅ Ya estás usando Brote como app.' : `<b>iPhone:</b> abre este link en Safari, toca <b>Compartir</b> y luego <b>Agregar a inicio</b>.<br><b>Android:</b> en Chrome, toca el menú ⋮ y luego <b>Instalar app</b>.`}
+      <p class="hint" style="margin:8px 0 0">Usa siempre la app instalada: los datos de la app y los del navegador se guardan por separado.</p></div>
+
+    <div class="section-title"><h2 style="font-size:20px">Zona delicada</h2></div>
+    <button class="btn btn-danger btn-block" data-wipe>${I.trash} Borrar todos mis datos</button>
+    <p class="legal">Brote · hecho con 🌱 · Las fotos solo salen del celular cuando las mandas a analizar con tu clave de Gemini.</p>`);
+  wireBack();
+  wireKeySetup(() => viewSettings());
+
+  const ck = $view.querySelector('[data-changekey]');
+  if (ck) ck.onclick = async () => { await db.set('apiKey', ''); viewSettings(); };
+  const rk = $view.querySelector('[data-rmkey]');
+  if (rk) rk.onclick = async () => { if (await confirmSheet('¿Quitar la clave?', 'El escáner y el asistente dejarán de funcionar hasta que pongas otra.', 'Quitar', true)) { await db.set('apiKey', ''); viewSettings(); } };
+  $view.querySelector('[data-export]').onclick = async (e) => {
+    const btn = e.currentTarget; btn.setAttribute('disabled', '');
+    try {
+      const blob = await exportAll();
+      const name = `brote-copia-${new Date().toISOString().slice(0, 10)}.json`;
+      const file = new File([blob], name, { type: 'application/json' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: 'Copia de Brote' });
+      } else {
+        const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      }
+      await db.set('lastBackup', Date.now());
+    } catch (err) { if (err.name !== 'AbortError') toast('No se pudo exportar'); }
+    btn.removeAttribute('disabled');
+  };
+  const imp = $view.querySelector('#imp');
+  $view.querySelector('[data-import]').onclick = () => imp.click();
+  imp.onchange = async () => {
+    const file = imp.files[0]; if (!file) return;
+    try { const k = await importAll(file); toast(`Copia restaurada: ${plural(k, 'mata', 'matas')}`); updateBadge(); viewSettings(); }
+    catch (err) { toast(err.message || 'Archivo no válido'); }
+  };
+  $view.querySelector('[data-wipe]').onclick = async () => {
+    if (!(await confirmSheet('¿Borrar todo?', 'Se eliminan tus matas, fotos, historial y la clave. No se puede deshacer. Si quieres, exporta una copia antes.', 'Borrar todo', true))) return;
+    await wipeAll(); toast('Datos borrados'); updateBadge(); location.hash = '#/';
+  };
+}
+
+// ---------------- Arranque ----------------
+let deferredInstall = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstall = e; });
+window.addEventListener('hashchange', router);
+
+(async function start() {
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  askPersistence();
+  await router();
+  updateBadge();
+  setTimeout(openingAlert, 500);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { updateBadge(); openingAlert(); } });
+})();
