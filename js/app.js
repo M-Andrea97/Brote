@@ -5,6 +5,8 @@ import { LOGO, HERO, plantArt, hashCode, I } from './art.js';
 
 const DAY = 864e5;
 const $view = document.getElementById('view');
+let camStream = null;
+function stopCamera() { if (camStream) { camStream.getTracks().forEach((t) => t.stop()); camStream = null; } }
 const state = { scan: null, pendingScan: null, finder: { level: 1, shape: 'Todas', easy: false, fav: false }, guideTab: 'mine', chatImage: null };
 
 // ---------------- Utilidades ----------------
@@ -243,6 +245,7 @@ const routes = [
 ];
 
 async function router() {
+  stopCamera();
   const hash = location.hash.replace(/^#/, '') || '/';
   const [path, qs] = hash.split('?');
   const query = Object.fromEntries(new URLSearchParams(qs || ''));
@@ -774,40 +777,64 @@ async function viewScan(q = {}) {
   if (s.result) return renderScanResult();
   const u = usage('scan');
 
-  const preview = s.photoId ? `<img src="${await photoURL(s.photoId, true)}" alt="">` : `<div class="scan-empty">${I.scan}<p>Apunta a la mata entera o a la hoja que te preocupa, con buena luz.</p></div>`;
   const plantChips = list.length ? `<div class="field" style="margin-top:16px"><span class="label">¿Cuál de tus matas es?</span><div class="seg" id="s-plant">
       <button type="button" data-v="" class="${!s.plantId ? 'on' : ''}">Nueva / no sé</button>
       ${list.map((p) => `<button type="button" data-v="${p.id}" class="${s.plantId === p.id ? 'on' : ''}">${esc(p.name)}</button>`).join('')}</div>
       <span class="hint">Si eliges una, Brote la compara con sus revisiones anteriores y la guarda en su historial.</span></div>` : '';
+  const live = !s.photoId;
 
   render(`<h1 class="page-title" style="margin-top:14px">Escanear mata</h1>
-    <p class="page-sub">Identifica la especie y revisa cómo está: riego, luz, plagas y más.</p>
-    <div class="scan-stage" id="stage"><div class="scan-frame"><i></i><i></i><i></i><i></i></div>${preview}</div>
-    ${plantChips}
-    <div class="btn-row" style="margin-top:14px">
-      ${s.photoId ? `<button class="btn btn-soft" data-retake>${I.camera} Otra foto</button><button class="btn btn-dark" data-analyze>${I.scan} Analizar</button>`
-        : `<button class="btn btn-dark" data-cam>${I.camera} Tomar foto</button><button class="btn btn-soft" data-gal>${I.image} Galería</button>`}
+    <p class="page-sub">Apunta a la mata y toca el botón para capturar.</p>
+    <div class="scan-stage" id="stage">
+      ${live ? `<video id="cam" playsinline muted autoplay></video><div class="scan-empty" id="cam-msg">${I.camera}<p>Abriendo la cámara…</p></div>` : `<img src="${await photoURL(s.photoId, true)}" alt="">`}
+      <div class="scan-frame"><i></i><i></i><i></i><i></i></div>
+      ${live ? `<div class="cam-bar"><button class="cam-side" data-gal aria-label="Elegir de la galería">${I.image}</button><button class="shutter" data-shot aria-label="Capturar foto"></button><span class="cam-side ghost"></span></div>` : ''}
     </div>
+    ${s.photoId ? `<div class="btn-row" style="margin-top:14px"><button class="btn btn-soft" data-retake>${I.camera} Otra foto</button><button class="btn btn-dark" data-analyze>${I.scan} Analizar</button></div>` : ''}
+    ${plantChips}
     <p class="hint center" style="margin-top:12px">Gratis · ${u ? `${Math.max(0, u.limit - u.used)} de ${u.limit} escaneos disponibles hoy` : 'hasta 50 escaneos al día'}</p>`);
 
   const cam = document.getElementById('file-camera');
   const gal = document.getElementById('file-gallery');
+  const useFile = async (file) => { if (!file) return; stopCamera(); s.photoId = await savePhoto(file); router(); };
   const take = (input) => {
     input.value = '';
-    input.onchange = async () => {
-      const file = input.files[0]; if (!file) return;
-      s.photoId = await savePhoto(file);
-      router();
-    };
+    input.onchange = () => useFile(input.files[0]);
     input.click();
   };
-  const c = $view.querySelector('[data-cam]'); if (c) c.onclick = () => take(cam);
   const g = $view.querySelector('[data-gal]'); if (g) g.onclick = () => take(gal);
-  const r = $view.querySelector('[data-retake]'); if (r) r.onclick = () => take(cam);
+  const r = $view.querySelector('[data-retake]'); if (r) r.onclick = () => { s.photoId = null; router(); };
   $view.querySelectorAll('#s-plant button').forEach((b) => b.onclick = () => {
     s.plantId = b.dataset.v || null;
     $view.querySelectorAll('#s-plant button').forEach((x) => x.classList.toggle('on', x === b));
   });
+
+  if (live) {
+    const video = $view.querySelector('#cam');
+    const msg = $view.querySelector('#cam-msg');
+    const shot = $view.querySelector('[data-shot]');
+    let ok = false;
+    try {
+      stopCamera();
+      camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } }, audio: false });
+      if (!document.body.contains(video)) { stopCamera(); return; }
+      video.srcObject = camStream;
+      await video.play().catch(() => {});
+      msg.remove(); ok = true;
+    } catch (e) {
+      msg.innerHTML = `${I.camera}<p>No pude abrir la cámara aquí. Toca el botón para tomar la foto.</p>`;
+      video.remove();
+    }
+    shot.onclick = async () => {
+      if (!ok || !video.videoWidth) { take(cam); return; }
+      const c = document.createElement('canvas');
+      c.width = video.videoWidth; c.height = video.videoHeight;
+      c.getContext('2d').drawImage(video, 0, 0);
+      shot.classList.add('flash');
+      const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.9));
+      useFile(blob);
+    };
+  }
   const a = $view.querySelector('[data-analyze]');
   if (a) a.onclick = runAnalysis;
 }
@@ -1117,8 +1144,8 @@ async function viewAssistant(q = {}) {
 async function viewSettings() {
   const us = usage('scan');
   const n = (await plants()).length;
-  let usage = '';
-  try { const est = await navigator.storage.estimate(); usage = `${(est.usage / 1048576).toFixed(1)} MB usados`; } catch (e) { /* */ }
+  let storageTxt = '';
+  try { const est = await navigator.storage.estimate(); storageTxt = `${(est.usage / 1048576).toFixed(1)} MB usados`; } catch (e) { /* */ }
   const persisted = navigator.storage?.persisted ? await navigator.storage.persisted() : false;
 
   render(`${backBar('#/')}
@@ -1132,7 +1159,7 @@ async function viewSettings() {
     <div class="card-note"><p class="small" style="margin:0 0 12px">Guarda un archivo con tus ${plural(n, 'mata', 'matas')}, fotos e historial. Sirve para pasarlas a otro celular o por si borras la app.</p>
       <div class="btn-row"><button class="btn btn-dark btn-sm" data-export>${I.download} Exportar</button><button class="btn btn-soft btn-sm" data-import>${I.upload} Importar</button></div>
       <input type="file" id="imp" accept="application/json,.json" hidden>
-      <p class="hint" style="margin-top:10px">${usage}${persisted ? ' · almacenamiento protegido' : ''}</p></div>
+      <p class="hint" style="margin-top:10px">${storageTxt}${persisted ? ' · almacenamiento protegido' : ''}</p></div>
 
     <div class="section-title"><h2 style="font-size:20px">Instalar en el celular</h2></div>
     <div class="card-note small">${isStandalone() ? '✅ Ya estás usando Brote como app.' : `<b>iPhone:</b> abre este link en Safari, toca <b>Compartir</b> y luego <b>Agregar a inicio</b>.<br><b>Android:</b> en Chrome, toca el menú ⋮ y luego <b>Instalar app</b>.`}
@@ -1182,5 +1209,5 @@ window.addEventListener('hashchange', router);
   await router();
   updateBadge();
   setTimeout(openingAlert, 500);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { updateBadge(); openingAlert(); } });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { updateBadge(); openingAlert(); if (location.hash.startsWith('#/escanear') && state.scan && !state.scan.photoId) router(); } else stopCamera(); });
 })();
