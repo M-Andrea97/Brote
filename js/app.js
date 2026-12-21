@@ -1,6 +1,6 @@
 import { CATALOG, LIGHT_LEVELS, SHAPES, ncsuLink } from './catalog.js';
 import { db, uid, savePhoto, photoURL, photoBase64, blobToBase64, exportAll, importAll, wipeAll, askPersistence } from './db.js';
-import { analyzePhoto, askAssistant, recommend, getKey } from './ai.js';
+import { analyzePhoto, askAssistant, recommend, usage } from './ai.js';
 import { LOGO, HERO, plantArt, hashCode, I } from './art.js';
 
 const DAY = 864e5;
@@ -769,10 +769,10 @@ async function viewScan(q = {}) {
   }
   if (!state.scan) state.scan = { plantId: null, photoId: null, result: null };
   const s = state.scan;
-  const key = await getKey();
   const list = await plants();
 
   if (s.result) return renderScanResult();
+  const u = usage('scan');
 
   const preview = s.photoId ? `<img src="${await photoURL(s.photoId, true)}" alt="">` : `<div class="scan-empty">${I.scan}<p>Apunta a la mata entera o a la hoja que te preocupa, con buena luz.</p></div>`;
   const plantChips = list.length ? `<div class="field" style="margin-top:16px"><span class="label">¿Cuál de tus matas es?</span><div class="seg" id="s-plant">
@@ -782,15 +782,14 @@ async function viewScan(q = {}) {
 
   render(`<h1 class="page-title" style="margin-top:14px">Escanear mata</h1>
     <p class="page-sub">Identifica la especie y revisa cómo está: riego, luz, plagas y más.</p>
-    ${key ? '' : keySetupCard()}
     <div class="scan-stage" id="stage"><div class="scan-frame"><i></i><i></i><i></i><i></i></div>${preview}</div>
     ${plantChips}
     <div class="btn-row" style="margin-top:14px">
       ${s.photoId ? `<button class="btn btn-soft" data-retake>${I.camera} Otra foto</button><button class="btn btn-dark" data-analyze>${I.scan} Analizar</button>`
         : `<button class="btn btn-dark" data-cam>${I.camera} Tomar foto</button><button class="btn btn-soft" data-gal>${I.image} Galería</button>`}
-    </div>`);
+    </div>
+    <p class="hint center" style="margin-top:12px">Gratis · ${u ? `${Math.max(0, u.limit - u.used)} de ${u.limit} escaneos disponibles hoy` : 'hasta 50 escaneos al día'}</p>`);
 
-  wireKeySetup(() => router());
   const cam = document.getElementById('file-camera');
   const gal = document.getElementById('file-gallery');
   const take = (input) => {
@@ -810,15 +809,7 @@ async function viewScan(q = {}) {
     $view.querySelectorAll('#s-plant button').forEach((x) => x.classList.toggle('on', x === b));
   });
   const a = $view.querySelector('[data-analyze]');
-  if (a) a.onclick = async () => {
-    if (!(await getKey())) {
-      toast('Primero pega tu clave gratuita de Gemini aquí arriba');
-      const card = document.getElementById('keycard');
-      if (card) { card.scrollIntoView({ behavior: 'smooth', block: 'start' }); setTimeout(() => card.querySelector('input')?.focus(), 400); }
-      return;
-    }
-    runAnalysis();
-  };
+  if (a) a.onclick = runAnalysis;
 }
 
 async function runAnalysis() {
@@ -853,7 +844,6 @@ async function runAnalysis() {
   } catch (e) {
     clearInterval(timer);
     console.error(e);
-    if (e.code === 'nokey' || e.code === 'key') { toast(e.message); router(); return; }
     const st = document.getElementById('st');
     if (st) st.textContent = e.message;
     $view.querySelector('.scan-line')?.remove();
@@ -934,31 +924,6 @@ function careRows(sp) {
   return html || '<div class="info-row"><div class="v muted">Escanéala para completar sus cuidados.</div></div>';
 }
 
-function keySetupCard() {
-  return `<div class="card-note" style="margin-bottom:16px" id="keycard">
-    <h3>Activa el escáner (gratis)</h3>
-    <p class="small">Brote usa Gemini de Google para identificar y revisar tus matas. Es gratis y solo se configura una vez:</p>
-    <ol class="small">
-      <li>Abre <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener"><b>aistudio.google.com/app/apikey</b></a> e inicia sesión con tu cuenta de Google.</li>
-      <li>Toca <b>Create API key</b> y cópiala.</li>
-      <li>Pégala aquí abajo.</li>
-    </ol>
-    <div style="display:flex;gap:8px;margin-top:10px"><input class="input" id="k-in" placeholder="Pega tu clave aquí" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="btn btn-dark" data-savekey>Guardar</button></div>
-    <p class="hint" style="margin-top:8px">La clave se queda solo en este celular. No necesitas tarjeta ni suscripción.</p></div>`;
-}
-
-function wireKeySetup(after) {
-  const b = $view.querySelector('[data-savekey]');
-  if (!b) return;
-  b.onclick = async () => {
-    const v = $view.querySelector('#k-in').value.trim();
-    if (v.length < 20) { toast('Esa clave parece incompleta'); return; }
-    await db.set('apiKey', v);
-    await db.set('model', null);
-    toast('¡Listo! El escáner está activo');
-    after && after();
-  };
-}
 
 // ---------------- Guías ----------------
 async function viewGuides() {
@@ -1066,7 +1031,6 @@ async function viewFinder() {
     const desc = $view.querySelector('#fr').value.trim();
     const out = $view.querySelector('#rec-out');
     if (!desc) { toast('Describe tu espacio primero'); return; }
-    if (!(await getKey())) { out.innerHTML = `<p class="hint" style="margin-top:10px">Primero activa el escáner con tu clave gratuita en <a href="#/ajustes">Ajustes</a>.</p>`; return; }
     e.currentTarget.setAttribute('disabled', ''); out.innerHTML = '<p class="hint" style="margin-top:10px">Pensando…</p>';
     try {
       const r = await recommend(desc);
@@ -1090,7 +1054,6 @@ async function gardenContext() {
 
 async function viewAssistant(q = {}) {
   const chat = await db.setting('chat', []);
-  const key = await getKey();
   const plant = q.plant ? await db.get('plants', q.plant) : null;
   const suggestions = plant
     ? [`¿Cómo está ${plant.name} según su historial?`, `¿Cuándo debería trasplantar a ${plant.name}?`, `¿Cómo hago esquejes de ${plant.name}?`]
@@ -1099,7 +1062,6 @@ async function viewAssistant(q = {}) {
   render(`<div class="topbar"><a class="back" href="#/" data-back>${I.back} Volver</a>${chat.length ? '<button class="btn btn-sm btn-ghost" data-clear>Borrar chat</button>' : ''}</div>
     <h1 class="page-title">Asistente de Brote</h1>
     <p class="page-sub">Tu experto en matas. Conoce tu jardín y su historial.</p>
-    ${key ? '' : keySetupCard()}
     <div class="chat" id="chat">
       ${chat.length ? '' : `<div class="msg bot">¡Hola! Pregúntame lo que quieras sobre tus matas. También puedes mandarme una foto. 🌿</div>`}
       ${chat.map((m) => `<div class="msg ${m.role}">${m.role === 'bot' ? md(m.text) : esc(m.text)}</div>`).join('')}
@@ -1110,7 +1072,6 @@ async function viewAssistant(q = {}) {
       <textarea id="ci" rows="1" placeholder="Escribe tu pregunta…"></textarea>
       <button class="icon-btn send" aria-label="Enviar">${I.send}</button></form></div>`);
   wireBack();
-  wireKeySetup(() => viewAssistant(q));
   const chatEl = $view.querySelector('#chat');
   const input = $view.querySelector('#ci');
   const ap = $view.querySelector('#ap');
@@ -1131,7 +1092,6 @@ async function viewAssistant(q = {}) {
   async function send() {
     const text = input.value.trim();
     if (!text && !state.chatImage) return;
-    if (!(await getKey())) { toast('Primero agrega tu clave gratuita'); return; }
     const img = state.chatImage; state.chatImage = null; ap.hidden = true;
     const qtext = text || '¿Cómo ves esta mata?';
     input.value = ''; input.style.height = 'auto';
@@ -1155,8 +1115,7 @@ async function viewAssistant(q = {}) {
 
 // ---------------- Ajustes ----------------
 async function viewSettings() {
-  const key = await getKey();
-  const model = await db.setting('model', null);
+  const us = usage('scan');
   const n = (await plants()).length;
   let usage = '';
   try { const est = await navigator.storage.estimate(); usage = `${(est.usage / 1048576).toFixed(1)} MB usados`; } catch (e) { /* */ }
@@ -1167,8 +1126,7 @@ async function viewSettings() {
     <p class="page-sub">Brote es gratis y sin suscripción. Tus matas, fotos e historial viven solo en este celular.</p>
 
     <div class="section-title"><h2 style="font-size:20px">Escáner con IA</h2></div>
-    ${key ? `<div class="card-note"><p style="margin:0 0 10px">✅ Clave guardada (…${esc(key.slice(-4))})${model ? `<br><span class="small muted">Modelo: ${esc(model)}</span>` : ''}</p>
-      <div class="btn-row"><button class="btn btn-soft btn-sm" data-changekey>Cambiar clave</button><button class="btn btn-danger btn-sm" data-rmkey>Quitar</button></div></div>` : keySetupCard()}
+    <div class="card-note small">✅ Activo y gratis, sin claves ni suscripción.<br>Hasta 50 escaneos y 100 preguntas al asistente por día.${us ? `<br><span class="muted">Hoy llevas ${us.used} de ${us.limit} escaneos.</span>` : ''}</div>
 
     <div class="section-title"><h2 style="font-size:20px">Copia de seguridad</h2></div>
     <div class="card-note"><p class="small" style="margin:0 0 12px">Guarda un archivo con tus ${plural(n, 'mata', 'matas')}, fotos e historial. Sirve para pasarlas a otro celular o por si borras la app.</p>
@@ -1182,14 +1140,8 @@ async function viewSettings() {
 
     <div class="section-title"><h2 style="font-size:20px">Zona delicada</h2></div>
     <button class="btn btn-danger btn-block" data-wipe>${I.trash} Borrar todos mis datos</button>
-    <p class="legal">Brote · hecho con 🌱 · Las fotos solo salen del celular cuando las mandas a analizar con tu clave de Gemini.</p>`);
+    <p class="legal">Brote · hecho con 🌱 · Las fotos solo salen del celular en el momento de analizarlas.</p>`);
   wireBack();
-  wireKeySetup(() => viewSettings());
-
-  const ck = $view.querySelector('[data-changekey]');
-  if (ck) ck.onclick = async () => { await db.set('apiKey', ''); viewSettings(); };
-  const rk = $view.querySelector('[data-rmkey]');
-  if (rk) rk.onclick = async () => { if (await confirmSheet('¿Quitar la clave?', 'El escáner y el asistente dejarán de funcionar hasta que pongas otra.', 'Quitar', true)) { await db.set('apiKey', ''); viewSettings(); } };
   $view.querySelector('[data-export]').onclick = async (e) => {
     const btn = e.currentTarget; btn.setAttribute('disabled', '');
     try {
@@ -1214,7 +1166,7 @@ async function viewSettings() {
     catch (err) { toast(err.message || 'Archivo no válido'); }
   };
   $view.querySelector('[data-wipe]').onclick = async () => {
-    if (!(await confirmSheet('¿Borrar todo?', 'Se eliminan tus matas, fotos, historial y la clave. No se puede deshacer. Si quieres, exporta una copia antes.', 'Borrar todo', true))) return;
+    if (!(await confirmSheet('¿Borrar todo?', 'Se eliminan tus matas, fotos e historial. No se puede deshacer. Si quieres, exporta una copia antes.', 'Borrar todo', true))) return;
     await wipeAll(); toast('Datos borrados'); updateBadge(); location.hash = '#/';
   };
 }
