@@ -786,7 +786,7 @@ async function viewScan(q = {}) {
     <div class="scan-stage" id="stage"><div class="scan-frame"><i></i><i></i><i></i><i></i></div>${preview}</div>
     ${plantChips}
     <div class="btn-row" style="margin-top:14px">
-      ${s.photoId ? `<button class="btn btn-soft" data-retake>${I.camera} Otra foto</button><button class="btn btn-dark" data-analyze ${key ? '' : 'disabled'}>${I.scan} Analizar</button>`
+      ${s.photoId ? `<button class="btn btn-soft" data-retake>${I.camera} Otra foto</button><button class="btn btn-dark" data-analyze>${I.scan} Analizar</button>`
         : `<button class="btn btn-dark" data-cam>${I.camera} Tomar foto</button><button class="btn btn-soft" data-gal>${I.image} Galería</button>`}
     </div>`);
 
@@ -810,7 +810,15 @@ async function viewScan(q = {}) {
     $view.querySelectorAll('#s-plant button').forEach((x) => x.classList.toggle('on', x === b));
   });
   const a = $view.querySelector('[data-analyze]');
-  if (a) a.onclick = runAnalysis;
+  if (a) a.onclick = async () => {
+    if (!(await getKey())) {
+      toast('Primero pega tu clave gratuita de Gemini aquí arriba');
+      const card = document.getElementById('keycard');
+      if (card) { card.scrollIntoView({ behavior: 'smooth', block: 'start' }); setTimeout(() => card.querySelector('input')?.focus(), 400); }
+      return;
+    }
+    runAnalysis();
+  };
 }
 
 async function runAnalysis() {
