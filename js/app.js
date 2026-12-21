@@ -1,6 +1,6 @@
 import { CATALOG, LIGHT_LEVELS, SHAPES, ncsuLink } from './catalog.js';
 import { db, uid, savePhoto, photoURL, photoBase64, blobToBase64, exportAll, importAll, wipeAll, askPersistence } from './db.js';
-import { analyzePhoto, askAssistant, recommend, usage } from './ai.js';
+import { analyzePhoto, askAssistant, recommend, usage, careFor } from './ai.js';
 import { LOGO, HERO, plantArt, hashCode, I } from './art.js';
 
 const DAY = 864e5;
@@ -852,7 +852,8 @@ async function runAnalysis() {
     const species = plant ? await speciesById(plant.speciesId) : null;
     const recent = plant ? (await db.eventsFor(plant.id)).filter((e) => e.type === 'scan').slice(0, 3) : [];
     s.hadPrevious = recent.length > 0;
-    const known = (await allSpecies()).map((x) => x.name);
+    const mineIds = new Set((await plants()).map((p) => p.speciesId).filter(Boolean));
+    const known = (await allSpecies()).filter((x) => mineIds.has(x.id)).map((x) => x.name);
     const result = await analyzePhoto(await photoBase64(s.photoId), { plant, species, recent, knownSpecies: known });
     clearInterval(timer);
     if (!s.hadPrevious) result.trend = '';
@@ -898,7 +899,13 @@ async function renderScanResult() {
 
   render(`<div class="topbar"><button class="back" data-new>${I.back} Nuevo escaneo</button></div>
     <div class="result-head"><div class="thumb"><img src="${await photoURL(s.photoId)}" alt=""></div>
-      <div><h1>${esc(cap(r.commonName || 'Mata'))}</h1><p>${esc(r.latin || '')}${r.confidence ? ` · confianza ${esc(r.confidence)}` : ''}</p></div></div>
+      <div><h1>${esc(cap(r.commonName || 'Mata'))}</h1><p>${esc(r.latin || '')}${r.corrected ? '' : r.confidence ? ` · confianza ${esc(r.confidence)}` : ''}</p></div></div>
+    ${r.corrected ? `<div class="banner green">${I.check}<span>Especie corregida por ti.</span></div>` : r.confidence && r.confidence !== 'alta' ? `<div class="banner">${I.alert}<span>No estoy del todo seguro de la especie. Si no es, corrígela abajo.</span></div>` : ''}
+    <div class="card-note small" style="margin:10px 0 12px">
+      ${r.features ? `<p style="margin:0 0 10px"><b>Lo que reconocí:</b> ${esc(r.features)}</p>` : ''}
+      <span class="label" style="font-weight:700;color:var(--green)">¿No es ${esc(r.commonName || 'esta')}?</span>
+      <div class="chips" style="margin:8px 0 0">${(r.alternatives || []).filter((x) => x && x.commonName).slice(0, 2).map((x, i) => `<button data-alt="${i}">${esc(cap(x.commonName))}</button>`).join('')}<button data-fix>Escribir cuál es</button></div>
+    </div>
     <div class="status-card ${cls}"><div class="st">${cls === 'ok' ? I.ok : I.alert} ${esc(r.status || 'Revisión')}</div>
       <p>${esc(r.summary || '')}</p>${trendTxt ? `<p><b>${trendTxt}</b></p>` : ''}</div>
     ${savedPlant ? `<div class="banner green">${I.check}<span>Guardado en el historial de <b>${esc(savedPlant.name)}</b>.</span></div>` : ''}
@@ -916,6 +923,15 @@ async function renderScanResult() {
     <p class="legal">Diagnóstico orientativo hecho por IA a partir de una foto. Si la mata empeora rápido, confírmalo en un vivero.</p>`);
 
   $view.querySelector('[data-new]').onclick = () => { state.scan = null; router(); };
+  $view.querySelectorAll('[data-alt]').forEach((b) => b.onclick = () => { const x = r.alternatives[Number(b.dataset.alt)]; correctSpecies(x.commonName, x.latin || ''); });
+  $view.querySelector('[data-fix]').onclick = () => {
+    sheet(`<h2>¿Qué mata es?</h2><p class="lead">Escribe el nombre que conozcas (común o científico). Brote actualiza la guía y el historial.</p>
+      <input class="input" id="fx" placeholder="Ej: Palo de agua, Singonio, Begonia…" list="fx-list"><datalist id="fx-list">${CATALOG.map((c) => `<option>${esc(c.name)}</option>`).join('')}</datalist>
+      <div style="height:12px"></div><button class="btn btn-dark btn-block" data-ok>Corregir</button>`, (el, close) => {
+      const inp = el.querySelector('#fx'); setTimeout(() => inp.focus(), 250);
+      el.querySelector('[data-ok]').onclick = () => { const v = inp.value.trim(); if (!v) return; close(); correctSpecies(v, ''); };
+    });
+  };
   const cov = $view.querySelector('[data-cover]');
   if (cov) cov.onclick = async () => { savedPlant.photoId = s.photoId; await db.put('plants', savedPlant); toast('Foto principal actualizada'); };
   const add = $view.querySelector('[data-addnew]');
@@ -935,6 +951,29 @@ async function renderScanResult() {
       });
     });
   };
+}
+
+async function correctSpecies(name, latin) {
+  const s = state.scan;
+  toast('Actualizando la especie…');
+  let sp = await findSpecies(latin, name);
+  if (!sp) {
+    let care = {};
+    try { care = await careFor(name, latin); } catch (e) { care = { commonName: name, latin }; }
+    sp = await ensureSpeciesFromScan({ commonName: care.commonName || name, latin: care.latin || latin, care });
+  }
+  const prevSpecies = s.species;
+  s.species = sp;
+  s.result = { ...s.result, commonName: sp.name, latin: sp.latin, confidence: 'alta', corrected: true, alternatives: [] };
+  if (s.saved) {
+    const ev = (await db.eventsFor(s.saved)).find((e) => e.type === 'scan' && e.photoId === s.photoId);
+    if (ev) { ev.data = { ...ev.data, commonName: sp.name, latin: sp.latin, corrected: true }; await db.put('events', ev); }
+    const p = await db.get('plants', s.saved);
+    if (p && (!p.speciesId || p.speciesId === prevSpecies?.id)) { p.speciesId = sp.id; await db.put('plants', p); }
+  }
+  // Si la guía equivocada la creó el escáner y nadie la usa, se borra.
+  if (prevSpecies && prevSpecies.source === 'ia' && prevSpecies.id !== sp.id && !(await plants()).some((p) => p.speciesId === prevSpecies.id)) await db.del('species', prevSpecies.id);
+  renderScanResult();
 }
 
 function careRows(sp) {
