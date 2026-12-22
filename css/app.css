@@ -336,3 +336,12 @@ select.input { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://ww
   .hero h1 { font-size: 26px; max-width: 62%; }
   .view { padding-left: 14px; padding-right: 14px; }
 }
+
+.closeup { display: flex; align-items: center; gap: 12px; margin-top: 14px; background: var(--surface); border-radius: 20px; padding: 10px; box-shadow: 0 1px 0 var(--line); }
+.cu-add { width: 64px; height: 64px; border-radius: 16px; border: 2px dashed var(--pill-2); background: var(--mint); color: var(--green); display: grid; place-items: center; cursor: pointer; flex: none; }
+.cu-add svg { width: 26px; height: 26px; }
+.cu-thumb { position: relative; width: 64px; height: 64px; border-radius: 16px; overflow: hidden; flex: none; }
+.cu-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.cu-thumb button { position: absolute; top: 3px; right: 3px; width: 22px; height: 22px; border-radius: 50%; border: 0; background: rgba(0,0,0,.55); color: #fff; font-size: 11px; cursor: pointer; }
+.cu-txt { display: grid; gap: 2px; font-size: 14px; }
+.cu-txt span { color: var(--muted); font-size: 13px; line-height: 1.35; }

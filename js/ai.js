@@ -1,14 +1,14 @@
 // Experto en matas de Brote. El análisis corre en el servidor de Brote (IA gratuita de Cloudflare):
 // nadie tiene que poner claves. Las fotos solo viajan en el momento de analizarlas.
 
-async function ask(kind, messages, { system = '' } = {}) {
+async function askFull(kind, messages, { system = '', json = false, identify = false } = {}) {
   if (!navigator.onLine) throw new Error('Sin internet. El análisis necesita conexión; lo demás funciona sin ella.');
   let res;
   try {
     res = await fetch('api/ai', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ kind, system, messages }),
+      body: JSON.stringify({ kind, system, messages, json, identify }),
     });
   } catch (e) {
     throw new Error('No hay conexión con Brote. Revisa tu internet.');
@@ -17,8 +17,10 @@ async function ask(kind, messages, { system = '' } = {}) {
   try { data = await res.json(); } catch (e) { /* sigue */ }
   if (!res.ok) throw new Error(data.error || 'No se pudo analizar ahora. Intenta de nuevo.');
   if (data.used != null) try { localStorage.setItem(`uso-${kind}`, JSON.stringify({ day: new Date().toDateString(), used: data.used, limit: data.limit })); } catch (e) { /* */ }
-  return data.text || '';
+  return data;
 }
+
+async function ask(kind, messages, opts) { return (await askFull(kind, messages, opts)).text || ''; }
 
 export function usage(kind) {
   try {
@@ -41,7 +43,7 @@ Hablas en español de Colombia, cálido, claro y práctico. Llamas "matas" a las
 Eres honesto: si la foto no permite asegurar algo, lo dices y propones cómo confirmarlo.
 No inventas especies: si no estás seguro, das la más probable con su nivel de confianza.`;
 
-export async function analyzePhoto(base64, { plant, species, recent = [], knownSpecies = [] } = {}) {
+export async function analyzePhoto(images, { plant, species, recent = [], knownSpecies = [] } = {}) {
   const context = [];
   if (plant) {
     context.push(`Esta foto es de una mata que la persona ya registró como "${plant.name}"${species ? ` (la tiene anotada como ${species.name}${species.latin ? ', ' + species.latin : ''}; puede estar mal anotada, verifícalo con lo que ves)` : ''}.`);
@@ -94,8 +96,21 @@ Responde SOLO con un JSON válido (sin texto antes ni después) con esta forma e
 Si la mata está sana, "findings" puede ir vacío. Revisa en especial: exceso o falta de riego, quemaduras de sol, falta de luz, plagas (cochinilla, araña roja, mosca blanca, trips, pulgón), hongos, falta de nutrientes y problemas de raíz o maceta.
 Si la foto no muestra una planta, responde {"isPlant": false, "summary": "qué se ve"}.`;
 
-  const text = await ask('scan', [{ role: 'user', text: prompt, image: base64 }], { system: EXPERT });
-  return parseJSON(text);
+  const imgs = Array.isArray(images) ? images : [images];
+  const extra = imgs.length > 1 ? '\nLa primera foto muestra la mata completa y la segunda un acercamiento a la parte que preocupa; usa la segunda para el diagnóstico.' : '';
+  const data = await askFull('scan', [{ role: 'user', text: prompt + extra, images: imgs }], { system: EXPERT, json: true, identify: true });
+  const r = parseJSON(data.text || '');
+  const pn = (data.plantnet || []).filter((x) => x.latin);
+  if (r.isPlant !== false && pn.length && pn[0].score >= 0.2) {
+    const top = pn[0];
+    const same = (r.latin || '').toLowerCase().trim() === top.latin.toLowerCase();
+    if (!same) { r.latin = top.latin; r.commonName = top.commonNames[0] || top.latin; }
+    r.confidence = top.score >= 0.6 ? 'alta' : top.score >= 0.3 ? 'media' : 'baja';
+    r.idSource = 'Pl@ntNet';
+    r.idScore = Math.round(top.score * 100);
+    r.alternatives = pn.slice(1, 3).map((x) => ({ commonName: x.commonNames[0] || x.latin, latin: x.latin, score: Math.round(x.score * 100) }));
+  }
+  return r;
 }
 
 export async function askAssistant(history, question, imageB64, gardenContext) {

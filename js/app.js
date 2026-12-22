@@ -784,13 +784,17 @@ async function viewScan(q = {}) {
   const live = !s.photoId;
 
   render(`<h1 class="page-title" style="margin-top:14px">Escanear mata</h1>
-    <p class="page-sub">Apunta a la mata y toca el botón para capturar.</p>
+    <p class="page-sub">${live ? 'Apunta a la mata completa y toca el botón para capturar.' : '¿Quieres sumar una foto de cerca antes de analizar?'}</p>
     <div class="scan-stage" id="stage">
       ${live ? `<video id="cam" playsinline muted autoplay></video><div class="scan-empty" id="cam-msg">${I.camera}<p>Abriendo la cámara…</p></div>` : `<img src="${await photoURL(s.photoId, true)}" alt="">`}
       <div class="scan-frame"><i></i><i></i><i></i><i></i></div>
       ${live ? `<div class="cam-bar"><button class="cam-side" data-gal aria-label="Elegir de la galería">${I.image}</button><button class="shutter" data-shot aria-label="Capturar foto"></button><span class="cam-side ghost"></span></div>` : ''}
     </div>
-    ${s.photoId ? `<div class="btn-row" style="margin-top:14px"><button class="btn btn-soft" data-retake>${I.camera} Otra foto</button><button class="btn btn-dark" data-analyze>${I.scan} Analizar</button></div>` : ''}
+    ${s.photoId ? `<div class="closeup">
+        ${s.photo2 ? `<div class="cu-thumb"><img src="${await photoURL(s.photo2)}" alt=""><button data-rm2 aria-label="Quitar foto de cerca">✕</button></div><div class="cu-txt"><b>Foto de cerca lista</b><span>Se usará para el diagnóstico.</span></div>`
+          : `<button class="cu-add" data-add2>${I.plus}</button><div class="cu-txt"><b>Agrega una foto de cerca</b><span>De la hoja o zona que te preocupa. Mejora mucho el diagnóstico (opcional).</span></div>`}
+      </div>
+      <div class="btn-row" style="margin-top:12px"><button class="btn btn-soft" data-retake>${I.camera} Repetir</button><button class="btn btn-dark" data-analyze>${I.scan} Analizar</button></div>` : ''}
     ${plantChips}
     <p class="hint center" style="margin-top:12px">Gratis · ${u ? `${Math.max(0, u.limit - u.used)} de ${u.limit} escaneos disponibles hoy` : 'hasta 50 escaneos al día'}</p>`);
 
@@ -803,7 +807,9 @@ async function viewScan(q = {}) {
     input.click();
   };
   const g = $view.querySelector('[data-gal]'); if (g) g.onclick = () => take(gal);
-  const r = $view.querySelector('[data-retake]'); if (r) r.onclick = () => { s.photoId = null; router(); };
+  const r = $view.querySelector('[data-retake]'); if (r) r.onclick = () => { s.photoId = null; s.photo2 = null; router(); };
+  const a2 = $view.querySelector('[data-add2]'); if (a2) a2.onclick = async () => { const f = await pickPhoto(); if (!f) return; s.photo2 = await savePhoto(f); router(); };
+  const r2 = $view.querySelector('[data-rm2]'); if (r2) r2.onclick = () => { s.photo2 = null; router(); };
   $view.querySelectorAll('#s-plant button').forEach((b) => b.onclick = () => {
     s.plantId = b.dataset.v || null;
     $view.querySelectorAll('#s-plant button').forEach((x) => x.classList.toggle('on', x === b));
@@ -854,7 +860,9 @@ async function runAnalysis() {
     s.hadPrevious = recent.length > 0;
     const mineIds = new Set((await plants()).map((p) => p.speciesId).filter(Boolean));
     const known = (await allSpecies()).filter((x) => mineIds.has(x.id)).map((x) => x.name);
-    const result = await analyzePhoto(await photoBase64(s.photoId), { plant, species, recent, knownSpecies: known });
+    const imgs = [await photoBase64(s.photoId)];
+    if (s.photo2) imgs.push(await photoBase64(s.photo2));
+    const result = await analyzePhoto(imgs, { plant, species, recent, knownSpecies: known });
     clearInterval(timer);
     if (!s.hadPrevious) result.trend = '';
     if (result.isPlant === false) {
@@ -880,12 +888,12 @@ async function runAnalysis() {
 }
 
 async function saveScanTo(plant, s) {
-  await db.put('events', { id: uid(), plantId: plant.id, type: 'scan', date: Date.now(), photoId: s.photoId, data: scanData(s.result) });
+  await db.put('events', { id: uid(), plantId: plant.id, type: 'scan', date: Date.now(), photoId: s.photoId, data: { ...scanData(s.result), closeupId: s.photo2 || null } });
   s.saved = plant.id;
 }
 
 function scanData(r) {
-  return { commonName: r.commonName, latin: r.latin, status: r.status, summary: r.summary, trend: r.trend || '', findings: r.findings || [], nextSteps: r.nextSteps || [], confidence: r.confidence };
+  return { idSource: r.idSource || '', idScore: r.idScore || null, commonName: r.commonName, latin: r.latin, status: r.status, summary: r.summary, trend: r.trend || '', findings: r.findings || [], nextSteps: r.nextSteps || [], confidence: r.confidence };
 }
 
 async function renderScanResult() {
@@ -899,12 +907,12 @@ async function renderScanResult() {
 
   render(`<div class="topbar"><button class="back" data-new>${I.back} Nuevo escaneo</button></div>
     <div class="result-head"><div class="thumb"><img src="${await photoURL(s.photoId)}" alt=""></div>
-      <div><h1>${esc(cap(r.commonName || 'Mata'))}</h1><p>${esc(r.latin || '')}${r.corrected ? '' : r.confidence ? ` · confianza ${esc(r.confidence)}` : ''}</p></div></div>
+      <div><h1>${esc(cap(r.commonName || 'Mata'))}</h1><p>${esc(r.latin || '')}${r.corrected ? '' : r.idSource ? ` · ${r.idScore}% de coincidencia` : r.confidence ? ` · confianza ${esc(r.confidence)}` : ''}</p>${r.idSource && !r.corrected ? `<span class="chip ok" style="margin-top:6px">${I.check} Identificada con ${esc(r.idSource)}</span>` : ''}</div></div>
     ${r.corrected ? `<div class="banner green">${I.check}<span>Especie corregida por ti.</span></div>` : r.confidence && r.confidence !== 'alta' ? `<div class="banner">${I.alert}<span>No estoy del todo seguro de la especie. Si no es, corrígela abajo.</span></div>` : ''}
     <div class="card-note small" style="margin:10px 0 12px">
       ${r.features ? `<p style="margin:0 0 10px"><b>Lo que reconocí:</b> ${esc(r.features)}</p>` : ''}
       <span class="label" style="font-weight:700;color:var(--green)">¿No es ${esc(r.commonName || 'esta')}?</span>
-      <div class="chips" style="margin:8px 0 0">${(r.alternatives || []).filter((x) => x && x.commonName).slice(0, 2).map((x, i) => `<button data-alt="${i}">${esc(cap(x.commonName))}</button>`).join('')}<button data-fix>Escribir cuál es</button></div>
+      <div class="chips" style="margin:8px 0 0">${(r.alternatives || []).filter((x) => x && x.commonName).slice(0, 2).map((x, i) => `<button data-alt="${i}">${esc(cap(x.commonName))}${x.score ? ` · ${x.score}%` : ''}</button>`).join('')}<button data-fix>Escribir cuál es</button></div>
     </div>
     <div class="status-card ${cls}"><div class="st">${cls === 'ok' ? I.ok : I.alert} ${esc(r.status || 'Revisión')}</div>
       <p>${esc(r.summary || '')}</p>${trendTxt ? `<p><b>${trendTxt}</b></p>` : ''}</div>
@@ -920,7 +928,7 @@ async function renderScanResult() {
       <a class="btn btn-soft btn-block" href="#/guia/${sp.id}">Ver guía de ${esc(sp.name)}</a>
       <a class="btn btn-ghost btn-block" href="#/asistente">${I.chat} Preguntar algo más</a>
     </div>
-    <p class="legal">Diagnóstico orientativo hecho por IA a partir de una foto. Si la mata empeora rápido, confírmalo en un vivero.</p>`);
+    <p class="legal">Diagnóstico orientativo hecho por IA a partir de fotos. Si la mata empeora rápido, confírmalo en un vivero.${r.idSource ? '<br>La identificación de especies usa la API de reconocimiento de Pl@ntNet (my.plantnet.org).' : ''}</p>`);
 
   $view.querySelector('[data-new]').onclick = () => { state.scan = null; router(); };
   $view.querySelectorAll('[data-alt]').forEach((b) => b.onclick = () => { const x = r.alternatives[Number(b.dataset.alt)]; correctSpecies(x.commonName, x.latin || ''); });
