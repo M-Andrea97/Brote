@@ -72,7 +72,9 @@ async function geminiModels(env) {
     const ver = (n) => parseFloat(n.match(/gemini-([\d.]+)/)[1]);
     const score = (n) => ver(n) * 10 - (n.includes('lite') ? 3 : 0) - (n.includes('preview') ? 2 : 0);
     list.sort((a, b) => score(b) - score(a));
-    const out = [...new Set([...list.slice(0, 3), ...GEMINI_FALLBACK])];
+    const fulls = list.filter((m) => !m.includes('lite')).slice(0, 3);
+    const lites = list.filter((m) => m.includes('lite')).slice(0, 2);
+    const out = [...new Set([...fulls, ...lites, ...GEMINI_FALLBACK])];
     modelCache = { t: Date.now(), list: out };
     return out;
   } catch (e) {
@@ -87,31 +89,48 @@ async function gemini(env, system, messages, wantJSON, log = [], level = 'low') 
     parts.push({ text: m.text || '' });
     return { role: m.role === 'assistant' || m.role === 'model' ? 'model' : 'user', parts };
   });
-  const body = { contents, generationConfig: { temperature: 0.3, ...(wantJSON ? { responseMimeType: 'application/json' } : {}) } };
+  const body = { contents, generationConfig: { temperature: 0.3, maxOutputTokens: 2048, ...(wantJSON ? { responseMimeType: 'application/json' } : {}) } };
   if (system) body.systemInstruction = { parts: [{ text: system }] };
-  const started = Date.now();
-  for (const model of await geminiModels(env)) {
-    if (Date.now() - started > 40000) break;
-    // Razonamiento corto: responde mucho más rápido sin perder calidad en este tipo de tarea.
+
+  const tryModel = async (model, timeout) => {
     const think = /gemini-2\./.test(model) ? { thinkingConfig: { thinkingBudget: level === 'minimal' ? 0 : 1024 } } : { thinkingConfig: { thinkingLevel: level } };
     const call = (extra) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_KEY },
-      body: JSON.stringify({ ...body, generationConfig: { ...body.generationConfig, maxOutputTokens: 2048, ...extra } }),
-      signal: AbortSignal.timeout(30000),
+      body: JSON.stringify({ ...body, generationConfig: { ...body.generationConfig, ...extra } }),
+      signal: AbortSignal.timeout(timeout),
     }).catch((e) => ({ ok: false, status: e.name === 'TimeoutError' ? 504 : 599 }));
-    let t0 = Date.now();
+    const t0 = Date.now();
     let res = await call(think);
+    if (res.status === 400) res = await call({});
     log.push(`${model}:${res.status}:${Date.now() - t0}`);
-    if (res.status === 400) { t0 = Date.now(); res = await call({}); log.push(`${model}-sin:${res.status}:${Date.now() - t0}`); }
-    if (!res.ok) continue; // 404 modelo, 429 cupo, etc. → siguiente
-    let data = {};
-    try { data = await res.json(); } catch (e) { continue; }
+    if (!res.ok) throw new Error(String(res.status));
+    const data = await res.json();
     const text = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
-    if (text) {
-      // El que funcionó va primero la próxima vez.
-      if (modelCache) modelCache.list = [model, ...modelCache.list.filter((m) => m !== model)];
-      return { text, model };
-    }
+    if (!text) throw new Error('vacío');
+    return { text, model };
+  };
+
+  const models = await geminiModels(env);
+  const full = models.filter((m) => !m.includes('lite'));
+  const lite = models.filter((m) => m.includes('lite'));
+  const primary = full[0] || models[0];
+  const backup = lite[0] || full[1];
+  // Pedido "con respaldo": si el modelo principal tarda o está saturado, arranca otro en paralelo y gana el primero.
+  const winner = await new Promise((resolve) => {
+    let pending = 0; let done = false; let backupStarted = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); } };
+    const start = (m, t) => { pending++; tryModel(m, t).then(finish).catch(() => { pending--; if (!backupStarted) startBackup(); else if (pending === 0) finish(null); }); };
+    const startBackup = () => { if (backupStarted || done) return; backupStarted = true; if (backup && backup !== primary) start(backup, 20000); else if (pending === 0) finish(null); };
+    start(primary, 25000);
+    setTimeout(startBackup, 9000);
+  });
+  if (winner) {
+    if (modelCache) modelCache.list = [winner.model, ...modelCache.list.filter((m) => m !== winner.model)];
+    return winner;
+  }
+  // Último intento con otros modelos, rápido.
+  for (const m of models.filter((x) => x !== primary && x !== backup).slice(0, 2)) {
+    try { return await tryModel(m, 12000); } catch (e) { /* sigue */ }
   }
   return null;
 }
