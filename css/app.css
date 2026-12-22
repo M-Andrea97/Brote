@@ -352,3 +352,15 @@ select.input { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://ww
 .finding.rec .wimg { height: 170px; border-radius: 16px; overflow: hidden; margin-bottom: 12px; background: var(--sky); }
 .wiki-credit { display: none; }
 .cover:has(.wimg.has-photo) + .wiki-credit { display: block; }
+
+.auto-care { background: var(--surface); border-radius: 18px; padding: 12px 14px; box-shadow: 0 1px 0 var(--line); display: grid; gap: 10px; }
+.auto-care:empty { display: none; }
+.ac-row { display: flex; gap: 12px; align-items: flex-start; }
+.ac-row .ico { width: 38px; height: 38px; border-radius: 12px; display: grid; place-items: center; background: var(--pill); color: var(--green); flex: none; }
+.ac-row .ico svg { width: 20px; height: 20px; }
+.ac-row .ico.water { background: #DDEEF6; color: #2C6E8F; }
+.ac-row .ico.feed { background: #F7EBCD; color: #8A5B07; }
+.ac-row div { display: grid; gap: 2px; font-size: 15px; }
+.ac-row span { font-size: 13px; color: var(--muted); line-height: 1.4; }
+.auto-care .btn { justify-self: start; padding-left: 0; }
+#f-manual { margin-top: 12px; }

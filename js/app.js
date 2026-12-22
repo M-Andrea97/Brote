@@ -147,6 +147,23 @@ async function ensureSpeciesFromScan(r) {
   return sp;
 }
 
+// Riego recomendado según la especie, ajustado por la luz que recibe.
+function recommendedWater(sp, light) {
+  if (!sp) return null;
+  let d = sp.waterDays || 7;
+  const max = Math.max(...(sp.levels && sp.levels.length ? sp.levels : [2]));
+  if (light === 3 && max < 3) d = d * 0.8;      // más sol del que suele tener: se seca antes
+  if (light <= 1 && max >= 2) d = d * 1.25;    // poca luz: tarda más en secarse
+  return Math.max(1, Math.round(d));
+}
+function lightNote(sp, light) {
+  if (!sp) return '';
+  const max = Math.max(...(sp.levels && sp.levels.length ? sp.levels : [2]));
+  if (light === 3 && max < 3) return ' Ajustado un poco porque recibe sol directo.';
+  if (light <= 1 && max >= 2) return ' Ajustado porque recibe poca luz.';
+  return '';
+}
+
 function clampDays(v, def) {
   const n = Math.round(Number(v));
   return Number.isFinite(n) && n > 0 && n < 400 ? n : def;
@@ -461,10 +478,12 @@ async function viewForm(id, q = {}) {
     <div class="field"><label for="f-loc">¿Dónde está?</label><input id="f-loc" class="input" list="locs" value="${esc(p.location || '')}" placeholder="Sala, balcón, ventana…" maxlength="40">
       <datalist id="locs"><option>Sala</option><option>Habitación</option><option>Balcón</option><option>Cocina</option><option>Baño</option><option>Estudio</option><option>Patio</option><option>Terraza</option></datalist></div>
     <div class="field"><span class="label">Luz que recibe</span><div class="seg" id="f-light">${LIGHT_LEVELS.map((l, i) => `<button type="button" data-v="${i}" class="${i === lightSel ? 'on' : ''}">${l}</button>`).join('')}</div></div>
-    <div class="two">
-      <div class="field"><span class="label">Regar cada</span><div class="stepper"><button type="button" data-step="w:-1">−</button><input id="f-w" inputmode="numeric" value="${p.waterEvery}"><button type="button" data-step="w:1">+</button></div><span class="hint">días</span></div>
-      <div class="field"><span class="label">Abonar cada</span><div class="stepper"><button type="button" data-step="f:-5">−</button><input id="f-f" inputmode="numeric" value="${p.feedEvery || 0}"><button type="button" data-step="f:5">+</button></div><span class="hint">días (0 = no avisar)</span></div>
-    </div>
+    <div class="field"><span class="label">Riego y abono</span>
+      <div class="auto-care" id="f-auto"></div>
+      <div class="two" id="f-manual" hidden>
+        <div class="field"><span class="label">Regar cada</span><div class="stepper"><button type="button" data-step="w:-1">−</button><input id="f-w" inputmode="numeric" value="${p.waterEvery}"><button type="button" data-step="w:1">+</button></div><span class="hint">días</span></div>
+        <div class="field"><span class="label">Abonar cada</span><div class="stepper"><button type="button" data-step="f:-5">−</button><input id="f-f" inputmode="numeric" value="${p.feedEvery || 0}"><button type="button" data-step="f:5">+</button></div><span class="hint">días (0 = no avisar)</span></div>
+      </div></div>
     ${editing ? '' : `<div class="field"><span class="label">¿Cuándo la regaste por última vez?</span><div class="seg" id="f-last">
       <button type="button" data-v="today" class="on">Hoy</button><button type="button" data-v="3">Hace unos días</button><button type="button" data-v="week">Hace una semana o más</button><button type="button" data-v="none">No recuerdo</button></div></div>`}
     <div class="field"><label for="f-notes">Notas</label><textarea id="f-notes" class="input" placeholder="Ej: me la regaló mi mamá, la trasplanté en octubre…">${esc(p.notes || '')}</textarea></div>
@@ -478,15 +497,36 @@ async function viewForm(id, q = {}) {
   const name = $view.querySelector('#f-name');
   const w = $view.querySelector('#f-w');
   const f = $view.querySelector('#f-f');
+  let auto = editing ? editing.waterAuto !== false : true;
+  const autoBox = $view.querySelector('#f-auto');
+  const manualBox = $view.querySelector('#f-manual');
+  const drawAuto = () => {
+    const s = species.find((x) => x.id === spSel.value);
+    manualBox.hidden = auto;
+    if (auto && s) {
+      w.value = recommendedWater(s, lightSel); f.value = s.feedDays || 30;
+      autoBox.innerHTML = `<div class="ac-row"><span class="ico water">${I.water}</span><div><b>Regar cada ${w.value} días</b><span>Según lo que necesita ${esc(s.name.toLowerCase())}.${lightNote(s, lightSel)}</span></div></div>
+        <div class="ac-row"><span class="ico feed">${I.feed}</span><div><b>Abonar cada ${f.value} días</b><span>${esc(s.feed || 'En temporada de crecimiento.')}</span></div></div>
+        <button type="button" class="btn btn-sm btn-ghost" data-manual>Ajustar a mano</button>`;
+    } else if (auto) {
+      autoBox.innerHTML = `<div class="ac-row"><span class="ico">${I.scan}</span><div><b>Elige o escanea la especie</b><span>Brote pone solo los días de riego y abono que necesita. Mientras tanto avisará cada 7 días.</span></div></div>
+        <button type="button" class="btn btn-sm btn-ghost" data-manual>Poner los días a mano</button>`;
+      w.value = 7; f.value = 30;
+    } else {
+      autoBox.innerHTML = s ? `<button type="button" class="btn btn-sm btn-soft" data-auto>${I.sprout} Usar lo recomendado para ${esc(s.name.toLowerCase())} (cada ${recommendedWater(s, lightSel)} días)</button>` : '';
+    }
+    const m = autoBox.querySelector('[data-manual]'); if (m) m.onclick = () => { auto = false; drawAuto(); };
+    const a = autoBox.querySelector('[data-auto]'); if (a) a.onclick = () => { auto = true; drawAuto(); };
+  };
   const showHint = () => {
     const s = species.find((x) => x.id === spSel.value);
     spNew.hidden = spSel.value !== '__new';
     hint.textContent = s ? `${s.easy ? 'Fácil de cuidar. ' : ''}${s.detail}` : '';
+    drawAuto();
   };
   spSel.onchange = () => {
     const s = species.find((x) => x.id === spSel.value);
     if (s) {
-      w.value = s.waterDays; f.value = s.feedDays;
       if (!name.value.trim()) name.value = s.name;
       const l = Math.max(...s.levels);
       lightSel = l;
@@ -505,6 +545,7 @@ async function viewForm(id, q = {}) {
   $view.querySelectorAll('#f-light button').forEach((b) => b.onclick = () => {
     lightSel = Number(b.dataset.v);
     $view.querySelectorAll('#f-light button').forEach((x) => x.classList.toggle('on', x === b));
+    drawAuto();
   });
   $view.querySelectorAll('#f-last button').forEach((b) => b.onclick = () => {
     lastSel = b.dataset.v;
@@ -534,7 +575,7 @@ async function viewForm(id, q = {}) {
       ...(editing || { id: uid(), created: now, lastFed: null }),
       name: nm, speciesId, location: $view.querySelector('#f-loc').value.trim(), light: lightSel,
       waterEvery: Math.max(1, parseInt(w.value, 10) || 7), feedEvery: Math.max(0, parseInt(f.value, 10) || 0),
-      notes: $view.querySelector('#f-notes').value.trim(), photoId, demo: false,
+      notes: $view.querySelector('#f-notes').value.trim(), photoId, demo: false, waterAuto: auto,
     };
     if (!editing) {
       const map = { today: now, 3: now - 3 * DAY, week: now - 8 * DAY, none: null };
@@ -564,6 +605,14 @@ async function viewForm(id, q = {}) {
     toast('Mata eliminada');
     location.hash = '#/';
   };
+}
+
+async function syncCare(p, sp) {
+  if (!p || !sp || p.waterAuto === false) return p;
+  p.waterEvery = recommendedWater(sp, p.light ?? 2);
+  p.feedEvery = sp.feedDays || p.feedEvery || 30;
+  p.waterAuto = true;
+  return p;
 }
 
 async function deletePlant(id) {
@@ -611,7 +660,7 @@ async function viewPlant(q, id) {
       <p>${sp ? `<a href="#/guia/${sp.id}">${esc(sp.name)}</a>${sp.latin ? ` · <i>${esc(sp.latin)}</i>` : ''}` : 'Especie sin definir · <a href="#/escanear?plant=' + id + '">escanéala</a>'}${p.location ? ` · ${esc(p.location)}` : ''}</p></div>
     ${p.demo ? '<div class="banner">Esta es una mata de ejemplo.</div>' : ''}
     <div class="care-grid">
-      <div class="care"><div class="k">${I.water} Riego · cada ${p.waterEvery} d</div><div class="v ${wl?.cls === 'danger' ? 'late' : ''}">${wl ? wl.text : '—'}</div><button class="btn btn-sm btn-soft btn-block" data-care="water">${I.check} Regué</button></div>
+      <div class="care"><div class="k">${I.water} Riego · cada ${p.waterEvery} d${p.waterAuto !== false && sp ? ' · según especie' : ''}</div><div class="v ${wl?.cls === 'danger' ? 'late' : ''}">${wl ? wl.text : '—'}</div><button class="btn btn-sm btn-soft btn-block" data-care="water">${I.check} Regué</button></div>
       <div class="care"><div class="k">${I.feed} Abono${p.feedEvery ? ` · cada ${p.feedEvery} d` : ''}</div><div class="v ${fl?.cls === 'danger' ? 'late' : ''}">${fl ? fl.text : 'Sin aviso'}</div><button class="btn btn-sm btn-soft btn-block" data-care="feed">${I.check} Aboné</button></div>
     </div>
     <div class="btn-row" style="margin-top:12px">
@@ -912,7 +961,7 @@ async function runAnalysis() {
     s.saved = false;
     if (plant) {
       await saveScanTo(plant, s);
-      if (!plant.speciesId) { plant.speciesId = s.species.id; await db.put('plants', plant); }
+      if (!plant.speciesId) { plant.speciesId = s.species.id; await syncCare(plant, s.species); await db.put('plants', plant); }
     }
     renderScanResult();
   } catch (e) {
@@ -992,7 +1041,7 @@ async function renderScanResult() {
       el.querySelectorAll('[data-p]').forEach((b) => b.onclick = async () => {
         const p = await db.get('plants', b.dataset.p);
         await saveScanTo(p, s);
-        if (!p.speciesId) { p.speciesId = sp.id; await db.put('plants', p); }
+        if (!p.speciesId) { p.speciesId = sp.id; await syncCare(p, sp); await db.put('plants', p); }
         close(); toast(`Guardado en ${p.name}`); renderScanResult();
       });
     });
@@ -1015,7 +1064,7 @@ async function correctSpecies(name, latin) {
     const ev = (await db.eventsFor(s.saved)).find((e) => e.type === 'scan' && e.photoId === s.photoId);
     if (ev) { ev.data = { ...ev.data, commonName: sp.name, latin: sp.latin, corrected: true }; await db.put('events', ev); }
     const p = await db.get('plants', s.saved);
-    if (p && (!p.speciesId || p.speciesId === prevSpecies?.id)) { p.speciesId = sp.id; await db.put('plants', p); }
+    if (p && (!p.speciesId || p.speciesId === prevSpecies?.id)) { p.speciesId = sp.id; await syncCare(p, sp); await db.put('plants', p); }
   }
   // Si la guía equivocada la creó el escáner y nadie la usa, se borra.
   if (prevSpecies && prevSpecies.source === 'ia' && prevSpecies.id !== sp.id && !(await plants()).some((p) => p.speciesId === prevSpecies.id)) await db.del('species', prevSpecies.id);
@@ -1294,6 +1343,17 @@ window.addEventListener('hashchange', router);
 (async function start() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   askPersistence();
+  // Matas antiguas: pasan al riego automático según su especie.
+  if (!(await db.setting('migAutoRiego'))) {
+    for (const p of await db.all('plants')) {
+      if (p.waterAuto === undefined) {
+        const sp = await speciesById(p.speciesId);
+        if (sp) { p.waterAuto = true; await syncCare(p, sp); } else p.waterAuto = true;
+        await db.put('plants', p);
+      }
+    }
+    await db.set('migAutoRiego', true);
+  }
   await router();
   updateBadge();
   setTimeout(openingAlert, 500);
