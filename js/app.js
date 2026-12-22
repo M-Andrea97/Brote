@@ -7,7 +7,7 @@ const DAY = 864e5;
 const $view = document.getElementById('view');
 let camStream = null;
 function stopCamera() { if (camStream) { camStream.getTracks().forEach((t) => t.stop()); camStream = null; } }
-const state = { scan: null, pendingScan: null, finder: { level: 1, shape: 'Todas', easy: false, fav: false }, guideTab: 'mine', chatImage: null };
+const state = { scan: null, pendingScan: null, finder: { level: 2, shape: 'Todas', easy: false, fav: false, q: '' }, guideTab: 'mine', chatImage: null };
 
 // ---------------- Utilidades ----------------
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1179,6 +1179,7 @@ async function viewFinder() {
       <div class="frow"><span style="display:flex;gap:6px;align-items:center"><span style="width:20px">${I.leaf}</span> Forma</span><select class="input" id="fs">${SHAPES.map((s) => `<option ${s === f.shape ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
       <div class="frow"><span>A veces olvido regar</span><button class="switch ${f.easy ? 'on' : ''}" id="fe" aria-label="A veces olvido regar"></button></div>
     </div>` : ''}
+    ${!f.fav ? `<p class="hint" style="margin:0 4px 10px">${plural(matches.length, 'mata encaja', 'matas encajan')} con tu espacio.</p>` : ''}
     ${matches.length ? cards : `<div class="card-note">${emptyMsg}</div>`}
     <div class="section-title"><h2>Pregúntale al experto</h2></div>
     <div class="card-note"><p class="small" style="margin:0 0 10px">Describe tu espacio y te recomienda matas que funcionen ahí.</p>
