@@ -119,34 +119,17 @@ Si la foto no muestra una planta, responde {"isPlant": false, "summary": "qué s
 
   const imgs = Array.isArray(images) ? images : [images];
   const extra = imgs.length > 1 ? '\nLa primera foto muestra la mata completa y la segunda un acercamiento a la parte que preocupa; usa la segunda para el diagnóstico.' : '';
-  // Un solo envío de fotos: el servidor responde primero la especie (Pl@ntNet) y luego el diagnóstico (Gemini).
-  if (!navigator.onLine) throw new Error('Sin internet. El análisis necesita conexión; lo demás funciona sin ella.');
-  let res;
-  try {
-    res = await fetch('api/ai', { method: 'POST', headers: HEADERS(), body: JSON.stringify({ kind: 'scan', stream: true, json: true, system: EXPERT, guides: guides || [], messages: [{ role: 'user', text: prompt + extra, images: imgs }] }) });
-  } catch (e) { throw new Error('No hay conexión con Brote. Revisa tu internet.'); }
-  if (!res.ok) { let d = {}; try { d = await res.json(); } catch (e) { /* */ } throw new Error(d.error || 'No se pudo analizar ahora. Intenta de nuevo.'); }
-  let data = null; let buf = '';
-  const handle = (line) => {
-    if (!line.trim()) return;
-    const msg = JSON.parse(line);
-    if (msg.t === 'species' && msg.plantnet && msg.plantnet.length && onSpecies) onSpecies(msg.plantnet[0]);
-    if (msg.t === 'error') throw new Error(msg.error);
-    if (msg.t === 'result') data = msg;
-  };
-  if (res.body && res.body.getReader) {
-    const reader = res.body.getReader(); const dec = new TextDecoder();
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let i;
-      while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i); buf = buf.slice(i + 1); handle(line); }
-    }
-    handle(buf);
-  } else { (await res.text()).split('\n').forEach(handle); }
-  if (!data) throw new Error('No se pudo analizar ahora. Intenta de nuevo.');
-  saveUsage('scan', data);
+  // 1) Pl@ntNet primero (1–2 s): mostramos la especie mientras Gemini revisa la salud.
+  const ident = await Promise.race([identifyPhoto(imgs), new Promise((r) => setTimeout(() => r(null), 9000))]);
+  if (ident && ident.length && onSpecies) onSpecies(ident[0]);
+  let finalPrompt = prompt;
+  // Si ya tenemos la guía de esa especie, no pedimos los cuidados: la respuesta es más corta y llega antes.
+  const g = new Set((guides || []).map((x) => x.toLowerCase()));
+  if (ident && ident.length && ident[0].score >= 0.3 && g.has(ident[0].latin.toLowerCase())) {
+    finalPrompt = prompt.replace(/,\n  "care": \{[\s\S]*?\n  \}\n\}/, '\n}') + '\nNo incluyas "care": ya tengo la guía de cuidados de esa especie.';
+  }
+  const data = await askFull('scan', [{ role: 'user', text: finalPrompt + extra, images: imgs }], { system: EXPERT, json: true, ...(ident ? { plantnet: ident } : { identify: true }) });
+  if (ident && !data.plantnet) data.plantnet = ident;
   const r = parseJSON(data.text || '');
   const pn = (data.plantnet || []).filter((x) => x.latin);
   if (r.isPlant !== false && pn.length && pn[0].score >= 0.2) {
