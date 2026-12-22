@@ -427,7 +427,7 @@ async function viewGarden() {
   const PHR = {
     happy: empty ? ['¡Hola! Soy Brote. Te ayudo a cuidar tus matas.', 'Empecemos: escanea tu primera mata.'] : ['Tus matas están felices contigo.', 'Así se ve un jardín bien cuidado.', 'Hoy no toca nada. Disfrútalas 🌿'],
     thirsty: ['Alguien tiene sed por aquí 💧', 'Tus matas te están esperando.', 'Un traguito de agua y quedan felices.'],
-    worried: [sick === 1 ? `${sickList[0].p.name} necesita un poquito de atención. Toca para verla.` : `${sick} matas necesitan un poquito de atención. Toca para ver la primera.`],
+    worried: [sick === 1 ? 'Una mata necesita atención' : `${sick} matas necesitan atención`],
     party: ['¡Hojas nuevas! Lo estás haciendo increíble 🎉', 'Tu jardín está creciendo contigo.'],
   }[mood];
   const phrase = PHR[new Date().getDate() % PHR.length];
@@ -440,7 +440,7 @@ async function viewGarden() {
       ${empty ? '<p class="hero-lead">Identifica tus matas y descubre cómo cuidarlas con recomendaciones personalizadas.</p>' : heroTasks}
       ${sick > 1 ? `<div class="hero-sick">${sickList.slice(0, 4).map((x) => `<a class="${x.cls}" href="#/mata/${x.p.id}">${x.cls === 'danger' ? '🚨' : '⚠️'} ${esc(x.p.name)}</a>`).join('')}</div>` : ''}
       <a class="btn btn-dark" href="#/escanear">${I.scan} ${empty ? 'Escanear mi primera mata' : 'Escanear'}</a>
-      <div class="hero-mascot">${mascot(mood)}${mood === 'worried' ? `<a class="bubble bubble-link" href="#/mata/${sickList[0].p.id}">${esc(phrase)} →</a>` : `<span class="bubble">${esc(phrase)}</span>`}</div>
+      ${mood === 'worried' ? `<a class="hero-mascot tap" href="#/mata/${sickList[0].p.id}" aria-label="Ver la mata que necesita atención">${mascot(mood)}<span class="bubble alert">${esc(phrase)}</span></a>` : `<div class="hero-mascot">${mascot(mood)}<span class="bubble">${esc(phrase)}</span></div>`}
     </section>
     ${installHint()}
     ${empty ? `
@@ -831,7 +831,7 @@ async function viewPlant(q, id) {
       if (e.data.findings?.length) body += `<p><b>Hallazgos:</b> ${e.data.findings.map((x) => esc(x.issue)).join(', ')}</p>`;
     }
     if (e.note) body += `<p>${esc(e.note)}</p>`;
-    if (e.photoId) body += `<img src="${await photoURL(e.photoId)}" alt="" loading="lazy">`;
+    if (e.photoId) body += e.type === 'scan' && e.data?.findings?.some((f) => okBox(f.box)) ? markedPhoto(await photoURL(e.photoId, true), e.data.findings, 'small') + `<p class="small">${e.data.findings.map((f, i) => okBox(f.box) ? `<b>${i + 1}.</b> ${esc(cap(f.issue))}` : '').filter(Boolean).join(' · ')}</p>` : `<img src="${await photoURL(e.photoId)}" alt="" loading="lazy">`;
     tl += `<div class="tl"><span class="dot ${e.type}">${meta.icon}</span><div class="card">
       ${e.type !== 'created' ? `<button class="del" data-delev="${e.id}">Borrar</button>` : ''}<button class="del" data-dateev="${e.id}">${e.type === 'created' ? 'Cambiar fecha' : 'Fecha'}</button>
       <div class="when">${cap(fmtDate(e.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))} · ${relDays(e.date)}</div>
@@ -854,7 +854,7 @@ async function viewPlant(q, id) {
     </div>
     ${scan ? `<div class="section-title"><h2>Último diagnóstico</h2></div>
       <div class="status-card ${statusCls(scan.data?.status)}"><div class="st">${statusCls(scan.data?.status) === 'ok' ? I.ok : I.alert} ${esc(scan.data?.status)}</div>
-      <p>${esc(scan.data?.summary)}</p>${scan.data?.nextSteps?.length ? `<p><b>Qué hacer:</b> ${scan.data.nextSteps.map(esc).join(' · ')}</p>` : ''}
+      <p>${esc(scan.data?.summary)}</p>${scan.photoId && scan.data?.findings?.some((f) => okBox(f.box)) ? markedPhoto(await photoURL(scan.photoId, true), scan.data.findings, 'small') + `<p class="small">${scan.data.findings.map((f, i) => okBox(f.box) ? `<b>${i + 1}.</b> ${esc(cap(f.issue))}: ${esc(f.action || '')}` : '').filter(Boolean).join('<br>')}</p>` : ''}${scan.data?.nextSteps?.length ? `<p><b>Qué hacer:</b> ${scan.data.nextSteps.map(esc).join(' · ')}</p>` : ''}
       <p class="small muted">${cap(relDays(scan.date))}</p></div>` : ''}
     ${p.notes ? `<div class="section-title"><h2>Notas</h2></div><div class="card-note">${esc(p.notes)}</div>` : ''}
     <div class="section-title"><h2>Historial</h2><span class="count">${events.length}</span><span class="spacer"></span>${photos.length >= 2 ? `<a class="btn btn-sm btn-soft" href="#/comparar/${id}">${I.compare} Comparar</a>` : ''}</div>
@@ -1212,6 +1212,20 @@ function scanData(r) {
   return { idSource: r.idSource || '', idScore: r.idScore || null, commonName: r.commonName, latin: r.latin, status: r.status, summary: r.summary, trend: r.trend || '', findings: r.findings || [], nextSteps: r.nextSteps || [], confidence: r.confidence };
 }
 
+// Foto con flechas que señalan dónde está cada problema.
+function okBox(b) { return Array.isArray(b) && b.length === 4 && b.every((n) => typeof n === 'number' && n >= 0 && n <= 1000) && b[2] > b[0] && b[3] > b[1]; }
+function markedPhoto(url, findings, cls = '') {
+  const marks = (findings || []).map((f, i) => ({ f, i })).filter((x) => okBox(x.f.box));
+  if (!url) return '';
+  return `<div class="marked ${cls}"><img src="${url}" alt="">${marks.map(({ f, i }) => {
+    const [y0, x0, y1, x1] = f.box.map((n) => n / 10);
+    const cx = (x0 + x1) / 2;
+    const above = y0 > 16;
+    return `<span class="mk-box" style="top:${y0}%;left:${x0}%;width:${x1 - x0}%;height:${y1 - y0}%"></span>
+      <span class="mk-pin ${above ? 'up' : 'down'}" style="left:${Math.min(92, Math.max(8, cx))}%;top:${above ? y0 : y1}%"><b>${i + 1}</b><svg viewBox="0 0 24 30" aria-hidden="true"><path d="M12 2v22M5 17l7 8 7-8" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
+  }).join('')}</div>`;
+}
+
 async function renderScanResult() {
   const s = state.scan;
   const r = s.result;
@@ -1234,7 +1248,7 @@ async function renderScanResult() {
     <div class="status-card ${cls}"><div class="st">${cls === 'ok' ? I.ok : I.alert} ${esc(r.status || 'Revisión')}</div>
       <p>${esc(r.summary || '')}</p>${trendTxt ? `<p><b>${trendTxt}</b></p>` : ''}</div>
     ${savedPlant ? `<div class="banner green">${I.check}<span>Guardado en el historial de <b>${esc(savedPlant.name)}</b>.</span></div>` : ''}
-    ${(r.findings || []).length ? `<div class="section-title"><h2>Lo que veo</h2></div>${r.findings.map((f) => `<div class="finding"><h3>${esc(cap(f.issue))}</h3><div class="ev">${esc(f.evidence)}</div><div class="ac">${I.check}<span>${esc(f.action)}</span></div></div>`).join('')}` : ''}
+    ${(r.findings || []).length ? `<div class="section-title"><h2>Lo que veo</h2></div>${r.findings.some((f) => okBox(f.box)) ? markedPhoto(await photoURL(s.photoId, true), r.findings) + '<p class="small muted center" style="margin:6px 0 12px">Las flechas señalan dónde está cada problema.</p>' : ''}${r.findings.map((f, i) => `<div class="finding"><h3>${okBox(f.box) ? `<span class="fnum">${i + 1}</span>` : ''}${esc(cap(f.issue))}</h3><div class="ev">${esc(f.evidence)}</div><div class="ac">${I.check}<span>${esc(f.action)}</span></div></div>`).join('')}` : ''}
     ${(r.nextSteps || []).length ? `<div class="section-title"><h2>Qué hacer ahora</h2></div><ol class="steps">${r.nextSteps.map((x, i) => `<li><b>${i + 1}</b><span>${esc(x)}</span></li>`).join('')}</ol>` : ''}
     <div class="section-title"><h2>Cuidados</h2></div>
     <div class="info-block">${careRows(sp)}</div>

@@ -98,7 +98,7 @@ Responde SOLO con un JSON válido (sin texto antes ni después) con esta forma e
   "status": "Sana" | "Necesita atención" | "Grave",
   "summary": "2-3 frases sobre cómo se ve la mata",
   "trend": "mejora" | "igual" | "empeora" | "",
-  "findings": [ { "issue": "problema (p. ej. exceso de riego)", "evidence": "qué se ve en la foto", "action": "qué hacer, concreto" } ],
+  "findings": [ { "issue": "problema (p. ej. exceso de riego)", "evidence": "qué se ve en la foto", "action": "qué hacer, concreto (p. ej. podar esa hoja)", "box": [ymin, xmin, ymax, xmax] } ],
   "nextSteps": ["acción corta 1", "acción corta 2"],
   "care": {
     "light": "", "water": "", "humidity": "", "soil": "", "feed": "",
@@ -114,7 +114,7 @@ Responde SOLO con un JSON válido (sin texto antes ni después) con esta forma e
 }
 Máximo 3 hallazgos y 3 pasos, con frases cortas y concretas.
 "levels" indica la luz que tolera (0 sin luz, 1 poca, 2 indirecta, 3 sol directo). "style" es "De piso", "Vertical" o "Colgante".
-Si la mata está sana, "findings" puede ir vacío. Revisa en especial: exceso o falta de riego, quemaduras de sol, falta de luz, plagas (cochinilla, araña roja, mosca blanca, trips, pulgón), hongos, falta de nutrientes y problemas de raíz o maceta.
+"box" marca DÓNDE está el problema en la PRIMERA foto: un recuadro ajustado a la hoja o zona afectada (la hoja a podar, la mancha, la plaga), con números enteros de 0 a 1000 en el orden [ymin, xmin, ymax, xmax]. Si el problema es de toda la mata o no se ve en un lugar concreto, pon "box": null. Si la mata está sana, "findings" puede ir vacío. Revisa en especial: exceso o falta de riego, quemaduras de sol, falta de luz, plagas (cochinilla, araña roja, mosca blanca, trips, pulgón), hongos, falta de nutrientes y problemas de raíz o maceta.
 Si la foto no muestra una planta, responde {"isPlant": false, "summary": "qué se ve"}.`;
 
   const imgs = Array.isArray(images) ? images : [images];
