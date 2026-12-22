@@ -1,8 +1,8 @@
 // Brote funciona sin conexión: guarda la app en el celular.
-const CACHE = 'brote-v26';
+const CACHE = 'brote-v27';
 const ASSETS = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
-  'js/app.js', 'js/db.js', 'js/ai.js', 'js/art.js', 'js/catalog.js', 'js/sync.js',
+  'js/app.js', 'js/db.js', 'js/ai.js', 'js/art.js', 'js/catalog.js', 'js/sync.js', 'js/weather.js',
   'fonts/fraunces.woff2', 'fonts/inter.woff2',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png', 'icons/favicon.png', 'apple-touch-icon.png', 'icons/brote-touch-180.png',
 ];

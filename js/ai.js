@@ -63,8 +63,9 @@ export async function identifyPhoto(images) {
   } catch (e) { return null; }
 }
 
-export async function analyzePhoto(images, { onSpecies, guides,  plant, species, recent = [], knownSpecies = [] } = {}) {
+export async function analyzePhoto(images, { onSpecies, guides,  plant, species, recent = [], knownSpecies = [], symptoms = [] } = {}) {
   const context = [];
+  if (symptoms.length) context.push(`La persona pidió ayuda (SOS) porque nota: ${symptoms.join(', ')}. Revisa con especial cuidado esas señales, explica las causas más probables en "findings" y di qué tan seguro estás del diagnóstico en "diagnosisConfidence".`);
   if (plant) {
     context.push(`Esta foto es de una mata que la persona ya registró como "${plant.name}"${species ? ` (la tiene anotada como ${species.name}${species.latin ? ', ' + species.latin : ''}; puede estar mal anotada, verifícalo con lo que ves)` : ''}.`);
     context.push(`Ubicación: ${plant.location || 'sin dato'}. Riego programado cada ${plant.waterEvery} días.`);
@@ -96,6 +97,7 @@ Responde SOLO con un JSON válido (sin texto antes ni después) con esta forma e
   "confidence": "alta" | "media" | "baja",
   "alternatives": [ { "commonName": "", "latin": "" } ],
   "status": "Sana" | "Necesita atención" | "Grave",
+  "diagnosisConfidence": "alta" | "media" | "baja",
   "summary": "2-3 frases sobre cómo se ve la mata",
   "trend": "mejora" | "igual" | "empeora" | "",
   "findings": [ { "issue": "problema (p. ej. exceso de riego)", "evidence": "qué se ve en la foto", "action": "qué hacer, concreto (p. ej. podar esa hoja)", "box": [ymin, xmin, ymax, xmax] } ],

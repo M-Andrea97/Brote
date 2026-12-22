@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Brote · Plan de cuidados</title>
+<link rel="icon" href="icons/favicon.png">
+<style>
+:root { --green: #1A4D3B; --mint: #DDEDDC; --bg: #F7F8F3; --sun: #FFC857; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--green); font: 16px/1.5 system-ui, -apple-system, sans-serif; }
+main { max-width: 560px; margin: 0 auto; padding: 24px 18px 60px; }
+.head { background: var(--mint); border-radius: 26px; padding: 22px 20px; display: flex; gap: 14px; align-items: center; }
+.head img { width: 54px; height: 54px; border-radius: 14px; }
+h1 { font-family: Georgia, serif; font-weight: 600; font-size: 28px; line-height: 1.1; margin: 0; }
+.head p { margin: 4px 0 0; font-size: 15px; opacity: .85; }
+h2 { font-family: Georgia, serif; font-weight: 600; font-size: 21px; margin: 26px 0 10px; }
+.item { background: #fff; border-radius: 18px; padding: 14px; display: flex; gap: 12px; align-items: center; margin-bottom: 10px; box-shadow: 0 1px 0 #E3EAE1; }
+.item .t { flex: 1; }
+.item b { display: block; font-size: 16px; }
+.item small { display: block; color: #4F6E61; font-size: 13.5px; }
+.chk { width: 46px; height: 46px; border-radius: 50%; border: 2.5px solid var(--green); background: #fff; font-size: 22px; color: #fff; cursor: pointer; flex: none; }
+.chk.on { background: var(--green); }
+.msg { text-align: center; padding: 40px 10px; }
+.foot { text-align: center; font-size: 13px; color: #4F6E61; margin-top: 30px; }
+.foot a { color: var(--green); font-weight: 700; }
+</style>
+</head>
+<body>
+<main id="app"><p class="msg">Cargando el plan…</p></main>
+<script>
+{
+  const id = location.hash.slice(1);
+  const app = document.getElementById('app');
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const fmt = (t, o) => new Date(t).toLocaleDateString('es-CO', o);
+  let plan = null;
+  const draw = () => {
+    const byDay = {};
+    for (const it of plan.items) (byDay[new Date(it.date).toDateString()] ||= []).push(it);
+    const days = Object.keys(byDay).sort((a, b) => new Date(a) - new Date(b));
+    const total = plan.items.length, done = plan.items.filter((it) => plan.done[it.key]).length;
+    app.innerHTML = `<div class="head"><img src="icons/icon-180.png" alt=""><div><h1>${esc(plan.note || 'Gracias por cuidar mis matas 💚')}</h1><p>Del ${fmt(plan.from, { day: 'numeric', month: 'long' })} al ${fmt(plan.to, { day: 'numeric', month: 'long' })} · ${done} de ${total} hechos</p></div></div>
+      ${days.length ? days.map((d) => `<h2>${fmt(d, { weekday: 'long', day: 'numeric', month: 'long' }).replace(/^./, (c) => c.toUpperCase())}</h2>${byDay[d].map((it) => `<div class="item"><div class="t"><b>💧 ${esc(it.plant)}</b><small>${esc(it.place ? it.place + ' · ' : '')}Revisa la tierra y riega si está seca.${it.tip ? ' ' + esc(it.tip) + '.' : ''}</small></div><button class="chk ${plan.done[it.key] ? 'on' : ''}" data-k="${esc(it.key)}" aria-label="Marcar ${esc(it.plant)} como regada">✓</button></div>`).join('')}`).join('') : '<p class="msg">No hay riegos programados en estas fechas. ¡Las matas estarán bien! 🌿</p>'}
+      <p class="foot">Hecho con <a href="./">Brote</a>, la app gratis para cuidar matas.</p>`;
+    app.querySelectorAll('[data-k]').forEach((b) => b.onclick = async () => {
+      const on = !b.classList.contains('on'); b.classList.toggle('on', on);
+      try {
+        const r = await (await fetch('/api/trip', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'mark', id, key: b.dataset.k, done: on }) })).json();
+        if (r.done) { plan.done = r.done; draw(); }
+      } catch { b.classList.toggle('on', !on); }
+    });
+  };
+  fetch('/api/trip?id=' + encodeURIComponent(id)).then((r) => r.json()).then((d) => {
+    if (!d.items) { app.innerHTML = `<p class="msg">${esc(d.error || 'No encontré este plan.')}</p>`; return; }
+    plan = d; draw();
+  }).catch(() => { app.innerHTML = '<p class="msg">Sin conexión. Inténtalo de nuevo.</p>'; });
+}
+</script>
+</body>
+</html>

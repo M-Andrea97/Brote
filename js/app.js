@@ -2,6 +2,7 @@ import { CATALOG, LIGHT_LEVELS, SHAPES, ncsuLink, speciesTags, FINDER_TAGS } fro
 import { db, uid, savePhoto, photoURL, photoBase64, blobToBase64, exportAll, importAll, wipeAll, askPersistence } from './db.js';
 import { analyzePhoto, askAssistant, recommend, usage, careFor } from './ai.js';
 import { LOGO, HERO, plantArt, hashCode, I, mascot } from './art.js';
+import { PLACES, isOutside, guessPlace, searchCity, cached as wxCached, loadWeather, sky, lastRain, adviceFor } from './weather.js';
 import { cloudConfig, isConnected, startAnonymous, useLinkCode, googleLogin, createLinkCode, refreshInfo, logout as cloudLogout, syncNow } from './sync.js';
 
 const DAY = 864e5;
@@ -191,7 +192,9 @@ async function plants() {
 function nextDue(p, kind) {
   const every = kind === 'water' ? p.waterEvery : p.feedEvery;
   if (!every) return null;
-  const base = kind === 'water' ? p.lastWatered : (p.lastFed || p.created);
+  let base = kind === 'water' ? p.lastWatered : (p.lastFed || p.created);
+  // Matas de balcón o exterior: una lluvia fuerte cuenta como riego.
+  if (kind === 'water' && isOutside(p)) { const r = lastRain(wxCached()); if (r && (!base || r > base)) base = r; }
   if (!base) return startOfDay();
   return startOfDay(base) + every * DAY;
 }
@@ -221,6 +224,7 @@ async function logCare(plant, kind, when = Date.now()) {
   await db.put('plants', p);
   await db.put('events', { id: uid(), plantId: p.id, type: kind, date: when });
   updateBadge();
+  if (when > Date.now() - 60000) cheer(kind === 'water' ? ['¡Qué buena mano!', '¡Gracias por el agüita!', '¡Bien hecho!'][Math.floor(Math.random() * 3)] : '¡Bien alimentada!');
   return p;
 }
 
@@ -238,6 +242,8 @@ const EVENT = {
   note: { label: 'Nota', icon: I.note },
   photo: { label: 'Foto nueva', icon: I.camera },
   leaf: { label: '¡Hoja nueva! 🌿', icon: I.sprout },
+  height: { label: 'Altura', icon: I.trend },
+  flower: { label: 'Floración 🌸', icon: I.sprout },
   created: { label: 'Llegó a tu jardín', icon: I.sprout },
 };
 
@@ -312,9 +318,11 @@ async function recommendForMe(limit = 8) {
   const styles = {};
   owned.forEach((x) => { styles[x.sp.style] = (styles[x.sp.style] || 0) + 1; });
   const favStyle = Object.entries(styles).sort((a, b) => b[1] - a[1])[0]?.[0];
+  const pr = await getProfile();
   const out = [];
   for (const sp of all) {
     if (ownedIds.has(sp.id) || !sp.latin) continue;
+    if ((hasPets(pr) || pr.kids) && sp.toxic) continue; // hogar con mascotas o niños: solo seguras
     let score = 0; let reason = '';
     const lightMatch = owned.find((x) => (sp.levels || []).includes(x.p.light ?? 2));
     if (lightMatch) { score += 3; reason = `Aguanta la misma luz que tu ${lightMatch.p.name}.`; }
@@ -326,6 +334,9 @@ async function recommendForMe(limit = 8) {
     if (favStyle && sp.style === favStyle) score += 1;
     if (easyShare >= 0.6 && sp.easy) { score += 1.5; if (!reason) reason = 'Fácil de cuidar, como las que ya tienes.'; }
     if (easyShare < 0.4 && !sp.easy) score += 0.5;
+    if (pr.exp === 'principiante' && sp.easy) score += 1;
+    if (pr.time === 'poco' && (sp.waterDays || 7) >= 10) { score += 1; if (!reason) reason = 'Pide poco tiempo: riego cada 10 días o más.'; }
+    if ((hasPets(pr) || pr.kids) && !reason) reason = `Segura para tus ${petWho(pr)}.`;
     if (petSafe) { if (sp.toxic) score -= 2; else { score += 1; if (!relative) reason = reason ? reason.replace(/\.$/, '') + ' y es segura con mascotas.' : 'Segura con mascotas, como tus matas.'; } }
     score += ((hashCode(sp.id + new Date().toDateString()) >>> 0) % 100) / 400; // variedad diaria
     out.push({ sp, score, reason: reason || 'Encaja con tu espacio.' });
@@ -353,6 +364,11 @@ const routes = [
   [/^\/asistente$/, viewAssistant],
   [/^\/ajustes$/, viewSettings],
   [/^\/comparar\/(.+)$/, viewCompare],
+  [/^\/sos$/, viewSOS],
+  [/^\/logros$/, viewAchievements],
+  [/^\/crecimiento\/(.+)$/, viewGrowth],
+  [/^\/vacaciones$/, viewVacation],
+  [/^\/luz$/, viewLight],
 ];
 
 async function router() {
@@ -364,7 +380,7 @@ async function router() {
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('on', t.dataset.tab === tab));
   const fab = document.getElementById('fab');
   if (fab) {
-    fab.hidden = /^\/(asistente|nueva|editar|escanear|ajustes|comparar)/.test(path);
+    fab.hidden = /^\/(asistente|nueva|editar|escanear|ajustes|comparar|sos|luz|vacaciones|crecimiento)/.test(path);
     const pm = path.match(/^\/mata\/([^/?]+)/);
     fab.setAttribute('href', pm ? `#/asistente?plant=${pm[1]}` : '#/asistente');
     fab.setAttribute('aria-label', pm ? 'Pregúntale a Brote sobre esta mata' : 'Pregúntale al asistente de Brote');
@@ -423,31 +439,33 @@ async function viewGarden() {
 
   const connected = await isConnected();
   const empty = !list.length;
+  const wx = wxCached();
+  const wxNow = wx && sky(wx) ? { ...sky(wx), temp: wx.now.temp, city: wx.city } : null;
+  let homeTip = null;
+  if ((await getRem()).weather) for (const t of due) { if (t.kind !== 'water') continue; const sp = await speciesById(t.plant.speciesId); homeTip = adviceFor(t.plant, wx, sp?.name || t.plant.name); if (homeTip) break; }
+  const city = await db.setting('city', null);
   const sickList = [];
   for (const p of list) { const sc = await lastScan(p.id); if (sc && statusCls(sc.data?.status) !== 'ok') sickList.push({ p, cls: statusCls(sc.data?.status) }); }
   sickList.sort((a, b) => (a.cls === 'danger' ? 0 : 1) - (b.cls === 'danger' ? 0 : 1));
   const sick = sickList.length;
-  const leafRecent = (await db.all('events')).some((e) => e.type === 'leaf' && Date.now() - e.date < 3 * 86400000);
-  const mood = empty ? 'happy' : leafRecent ? 'party' : sick ? 'worried' : due.length ? 'thirsty' : 'happy';
-  const PHR = {
-    happy: empty ? ['¡Hola! Soy Brote. Te ayudo a cuidar tus matas.', 'Empecemos: escanea tu primera mata.'] : ['Tus matas están felices contigo.', 'Así se ve un jardín bien cuidado.', 'Hoy no toca nada. Disfrútalas 🌿'],
-    thirsty: ['Alguien tiene sed por aquí 💧', 'Tus matas te están esperando.', 'Un traguito de agua y quedan felices.'],
-    worried: [sick === 1 ? 'Una mata necesita atención' : `${sick} matas necesitan atención`],
-    party: ['¡Hojas nuevas! Lo estás haciendo increíble 🎉', 'Tu jardín está creciendo contigo.'],
-  }[mood];
-  const phrase = PHR[new Date().getDate() % PHR.length];
+  const ms = await mascotState({ list, due, sickList, empty });
+  const mood = ms.mood, phrase = ms.text;
+  const sos = await sosTasks();
   render(`
     <div class="topbar"><a class="brand" href="#/">${LOGO}<b>Brote</b></a>
       <div style="display:flex;gap:8px;align-items:center">${empty ? '' : `<a class="btn btn-dark btn-sm" href="#/nueva">${I.plus} Añadir mata</a>`}<a class="icon-btn" href="#/ajustes" aria-label="Ajustes">${I.gear}</a></div></div>
     <section class="hero${empty ? ' hero-first' : ''}">
-      <div class="hero-date">${I.cal} ${todayLabel()}</div>
+      <div class="hero-date">${I.cal} ${todayLabel()}${wxNow ? `<span class="wx-chip">${wxNow.icon} ${Math.round(wxNow.temp)}° ${esc(wxNow.city)}</span>` : ''}</div>
       <h1>${heroTitle}</h1>
       ${empty ? '<p class="hero-lead">Identifica tus matas y descubre cómo cuidarlas con recomendaciones personalizadas.</p>' : heroTasks}
+      ${sos.length ? `<div class="hero-tasks" style="margin-top:-8px">${sos.slice(0, 2).map((t) => `<a href="#/mata/${t.plant.id}">🩺 ${esc(t.plant.name)}: ${esc(t.step.t.toLowerCase())} →</a>`).join('')}</div>` : ''}
       ${sick > 1 ? `<div class="hero-sick">${sickList.slice(0, 4).map((x) => `<a class="${x.cls}" href="#/mata/${x.p.id}">${x.cls === 'danger' ? '🚨' : '⚠️'} ${esc(x.p.name)}</a>`).join('')}</div>` : ''}
       <a class="btn btn-dark" href="#/escanear">${I.scan} ${empty ? 'Escanear mi primera mata' : 'Escanear'}</a>
-      ${mood === 'worried' ? `<a class="hero-mascot tap" href="#/mata/${sickList[0].p.id}" aria-label="Ver la mata que necesita atención">${mascot(mood)}<span class="bubble alert">${esc(phrase)}</span></a>` : `<div class="hero-mascot">${mascot(mood)}<span class="bubble">${esc(phrase)}</span></div>`}
+      ${ms.link ? `<a class="hero-mascot tap" href="${ms.link}" aria-label="${esc(phrase)}">${mascot(mood)}<span class="bubble ${mood === 'worried' ? 'alert' : ''}">${esc(phrase)}</span></a>` : `<div class="hero-mascot">${mascot(mood)}<span class="bubble">${esc(phrase)}</span></div>`}
     </section>
     ${installHint()}
+    ${!empty && homeTip ? `<div class="wx-tip"><span>${homeTip.icon}</span><p>${esc(homeTip.text)}</p></div>` : ''}
+    ${!empty && !city ? `<button class="wx-ask" data-city><span>🌦️</span><span><b>¿En qué ciudad están tus matas?</b>Brote ajusta el riego con el clima de cada día.</span></button>` : ''}
     ${empty ? `
       <div class="first-steps">
         <a href="#/nueva">${I.plus}<span><b>Agregarla a mano</b>Si ya sabes qué mata es</span></a>
@@ -460,10 +478,23 @@ async function viewGarden() {
     <div class="grid">${cards}</div>
     ${!connected && !hasDemo ? `<a class="banner green" href="#/ajustes" style="text-decoration:none;margin-top:14px"><span>☁️ <b>Protege tu jardín:</b> guárdalo gratis en la nube para no perderlo si cambias de celular.</span><span class="btn btn-sm btn-dark">Activar</span></a>` : ''}
     ${await (async () => { const strip = await recoStrip(6); return strip ? `<div class="section-title"><h2 style="font-size:22px">Te podrían gustar</h2><span class="spacer"></span><a class="btn btn-sm btn-ghost" href="#/encuentra">Ver más</a></div>${strip}` : ''; })()}
-    <a class="btn btn-soft btn-block" href="#/encuentra" style="margin-top:8px">${I.sprout} Encuentra tu mata</a>`}`);
+    <a class="btn btn-soft btn-block" href="#/encuentra" style="margin-top:8px">${I.sprout} Encuentra tu mata</a>
+    ${!(await db.setting('profile', null)) && !hasDemo ? `<button class="wx-ask home-ask" data-home><span>🏡</span><span><b>Cuéntale a Brote de tu hogar</b>¿Mascotas, niños, cuánto tiempo tienes? Así te recomienda mejor.</span></button>` : ''}
+    <div class="section-title"><h2 style="font-size:22px">Más para tu jardín</h2></div>
+    <div class="tools">
+      <a href="#/sos"><span>🩺</span><b>SOS, mi mata</b><small>Plan para recuperarla</small></a>
+      <a href="#/luz"><span>☀️</span><b>¿Qué va aquí?</b><small>Mide la luz de un rincón</small></a>
+      <a href="#/vacaciones"><span>✈️</span><b>Vacaciones</b><small>Plan para quien las cuide</small></a>
+      <a href="#/logros"><span>🏆</span><b>Mis logros</b><small>Lo que has cultivado</small></a>
+    </div>`}`);
 
   const demo = $view.querySelector('[data-demo]');
   if (demo) demo.onclick = loadDemo;
+  const cb = $view.querySelector('[data-city]');
+  if (cb) cb.onclick = () => citySheet(() => router());
+  const hb = $view.querySelector('[data-home]');
+  if (hb) hb.onclick = () => homeSheet(() => router());
+  if (!empty && !hasDemo) setTimeout(checkAchievements, 700);
   const clear = $view.querySelector('[data-cleardemo]');
   if (clear) clear.onclick = async () => {
     for (const p of list.filter((x) => x.demo)) await deletePlant(p.id);
@@ -509,8 +540,11 @@ async function loadDemo() {
 async function openingAlert() {
   const today = startOfDay();
   if ((await db.setting('alertDay')) === today) return;
-  const due = await tasks(0);
-  if (!due.length) return;
+  const rem = await getRem();
+  if (!rem.open) return;
+  const due = (await tasks(0)).filter((t) => rem[t.kind] !== false);
+  const sosT = rem.sos ? await sosTasks() : [];
+  if (!due.length && !sosT.length) return;
   await db.set('alertDay', today);
   const late = due.filter((t) => t.days < 0).length;
   const rows = due.map((t, i) => `<div class="row">
@@ -519,10 +553,11 @@ async function openingAlert() {
       <button class="done-btn" data-i="${i}" aria-label="Marcar como hecho">${I.check}</button></div>`).join('');
   sheet(`<div class="sheet-art">${plantArt('De piso', 1)}</div>
     <h2 class="center">Hoy en tu jardín</h2>
-    <p class="lead center">${plural(due.length, 'cuidado pendiente', 'cuidados pendientes')}${late ? `, ${late} ${late === 1 ? 'atrasado' : 'atrasados'}` : ''}. Toca el círculo cuando lo hagas.</p>
-    <div class="list">${rows}</div>
+    <p class="lead center">${plural(due.length + sosT.length, 'cuidado pendiente', 'cuidados pendientes')}${late ? `, ${late} ${late === 1 ? 'atrasado' : 'atrasados'}` : ''}. Toca el círculo cuando lo hagas.</p>
+    <div class="list">${rows}${sosT.map((t) => `<a class="row" href="#/mata/${t.plant.id}" style="text-decoration:none;color:inherit"><span class="ico">🩺</span><div class="grow"><div class="title">${esc(t.plant.name)}: ${esc(t.step.t)}</div><div class="sub">Plan de recuperación · día ${t.step.d}</div></div></a>`).join('')}</div>
     <div style="height:14px"></div>
     <button class="btn btn-dark btn-block" data-close>Listo</button>`, (el, close) => {
+    el.querySelectorAll('a.row').forEach((a) => a.addEventListener('click', close));
     el.querySelectorAll('.done-btn').forEach((b) => b.onclick = async () => {
       if (b.classList.contains('done')) return;
       const t = due[Number(b.dataset.i)];
@@ -561,6 +596,7 @@ async function viewForm(id, q = {}) {
       <span class="hint" id="f-sphint"></span></div>
     <div class="field"><label for="f-loc">¿Dónde está?</label><input id="f-loc" class="input" list="locs" value="${esc(p.location || '')}" placeholder="Sala, balcón, ventana…" maxlength="40">
       <datalist id="locs"><option>Sala</option><option>Habitación</option><option>Balcón</option><option>Cocina</option><option>Baño</option><option>Estudio</option><option>Patio</option><option>Terraza</option></datalist></div>
+    <div class="field"><span class="label">Tipo de lugar</span><div class="seg" id="f-place">${PLACES.map(([k, l]) => `<button type="button" data-v="${k}" class="${k === (p.place || guessPlace(p.location || '')) ? 'on' : ''}">${l}</button>`).join('')}</div><span class="hint">Brote ajusta los consejos con el clima de tu ciudad. Si está afuera, la lluvia cuenta como riego.</span></div>
     <div class="field"><span class="label">Luz que recibe</span><div class="seg" id="f-light">${LIGHT_LEVELS.map((l, i) => `<button type="button" data-v="${i}" class="${i === lightSel ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     <div class="field"><span class="label">Riego y abono</span>
       <div class="auto-care" id="f-auto"></div>
@@ -651,6 +687,10 @@ async function viewForm(id, q = {}) {
     photoId = await savePhoto(file);
     $view.querySelector('[data-photo]').innerHTML = `<img src="${await photoURL(photoId)}" alt="">`;
   };
+  let placeSel = p.place || guessPlace(p.location || '');
+  let placeTouched = !!p.place;
+  $view.querySelectorAll('#f-place button').forEach((b) => b.onclick = () => { placeSel = b.dataset.v; placeTouched = true; $view.querySelectorAll('#f-place button').forEach((x) => x.classList.toggle('on', x === b)); });
+  $view.querySelector('#f-loc').addEventListener('input', (e) => { if (placeTouched) return; placeSel = guessPlace(e.target.value); $view.querySelectorAll('#f-place button').forEach((x) => x.classList.toggle('on', x.dataset.v === placeSel)); });
   $view.querySelectorAll('#f-light button').forEach((b) => b.onclick = () => {
     lightSel = Number(b.dataset.v);
     $view.querySelectorAll('#f-light button').forEach((x) => x.classList.toggle('on', x === b));
@@ -684,7 +724,7 @@ async function viewForm(id, q = {}) {
     const since = sinceV ? (() => { const [y, m, d] = sinceV.split('-').map(Number); return Math.min(now, new Date(y, m - 1, d, 12).getTime()); })() : now;
     const plant = {
       ...(editing || { id: uid(), created: now, lastFed: null }),
-      name: nm, speciesId, location: $view.querySelector('#f-loc').value.trim(), light: lightSel,
+      name: nm, speciesId, location: $view.querySelector('#f-loc').value.trim(), light: lightSel, place: placeSel,
       waterEvery: Math.max(1, parseInt(w.value, 10) || 7), feedEvery: Math.max(0, parseInt(f.value, 10) || 0),
       notes: $view.querySelector('#f-notes').value.trim(), photoId, demo: false, waterAuto: auto,
       created: since,
@@ -826,6 +866,7 @@ async function viewPlant(q, id) {
   const fDue = nextDue(p, 'feed');
   const wl = wDue !== null ? dueLabel(daysFromToday(wDue)) : null;
   const fl = fDue !== null ? dueLabel(daysFromToday(fDue)) : null;
+  const adv = (await getRem()).weather ? adviceFor(p, wxCached(), sp?.name || p.name) : null;
 
   let tl = '';
   for (const e of events) {
@@ -853,10 +894,14 @@ async function viewPlant(q, id) {
       <div class="care"><div class="k">${I.water} Riego · cada ${p.waterEvery} d${p.waterAuto !== false && sp ? ' · según especie' : ''}</div><div class="v ${wl?.cls === 'danger' ? 'late' : ''}">${wl ? wl.text : '—'}</div><button class="btn btn-sm btn-soft btn-block" data-care="water">${I.check} Regué</button></div>
       <div class="care"><div class="k">${I.feed} Abono${p.feedEvery ? ` · cada ${p.feedEvery} d` : ''}</div><div class="v ${fl?.cls === 'danger' ? 'late' : ''}">${fl ? fl.text : 'Sin aviso'}</div><button class="btn btn-sm btn-soft btn-block" data-care="feed">${I.check} Aboné</button></div>
     </div>
+    ${adv ? `<div class="wx-tip"><span>${adv.icon}</span><p>${esc(adv.text)}</p></div>` : ''}
     <div class="btn-row" style="margin-top:12px">
       <a class="btn btn-dark" href="#/escanear?plant=${id}">${I.scan} Revisar</a>
       <button class="btn btn-soft" data-more>Más</button>
     </div>
+    <div class="quick2"><a href="#/crecimiento/${id}"><span>🌿</span><b>Así has crecido</b></a><a href="#/sos?plant=${id}"><span>🩺</span><b>SOS, mi mata</b></a></div>
+    ${await toxicWarning(sp)}
+    ${p.recovery ? recoveryCard(p) : ''}
     ${scan ? `<div class="section-title"><h2>Último diagnóstico</h2></div>
       <div class="status-card ${statusCls(scan.data?.status)}"><div class="st">${statusCls(scan.data?.status) === 'ok' ? I.ok : I.alert} ${esc(scan.data?.status)}</div>
       <p>${esc(scan.data?.summary)}</p>${scan.photoId && scan.data?.findings?.some((f) => okBox(f.box)) ? markedPhoto(await photoURL(scan.photoId, true), scan.data.findings, 'small') + `<p class="small">${scan.data.findings.map((f, i) => okBox(f.box) ? `<b>${i + 1}.</b> ${esc(cap(f.issue))}: ${esc(f.action || '')}` : '').filter(Boolean).join('<br>')}</p>` : ''}${scan.data?.nextSteps?.length ? `<p><b>Qué hacer:</b> ${scan.data.nextSteps.map(esc).join(' · ')}</p>` : ''}
@@ -866,6 +911,11 @@ async function viewPlant(q, id) {
     <div class="timeline">${tl || '<p class="muted">Aún no hay nada en el historial.</p>'}</div>`);
   wireBack();
 
+  $view.querySelectorAll('.plan [data-step]').forEach((b) => b.onclick = async () => {
+    const st = p.recovery.steps.find((x) => x.d === Number(b.dataset.step));
+    await doRecoveryStep(p, st);
+    if (st.d !== 7 && st.d !== 14) router();
+  });
   $view.querySelectorAll('[data-care]').forEach((b) => b.onclick = async () => {
     await logCare(p, b.dataset.care);
     toast(b.dataset.care === 'water' ? `💧 Riego anotado` : '🌱 Abono anotado');
@@ -1059,6 +1109,7 @@ async function viewAgenda() {
 
   render(`<h1 class="page-title" style="margin-top:14px">Agenda</h1>
     <p class="page-sub">${groups.late.length + groups.today.length ? `${plural(groups.late.length + groups.today.length, 'cuidado', 'cuidados')} para hoy.` : 'Hoy no hay nada pendiente. 🌿'} Toca el círculo cuando lo hagas.</p>
+    ${(await sosTasks()).length ? `<div class="group-label">Plan de recuperación</div><div class="list">${(await Promise.all((await sosTasks()).map(async (t) => `<a class="row" href="#/mata/${t.plant.id}" style="text-decoration:none;color:inherit"><div class="thumb">${await plantImg(t.plant)}</div><div class="grow"><div class="title">🩺 ${esc(t.plant.name)}</div><div class="sub">Día ${t.step.d}: ${esc(t.step.t)}${t.days < 0 ? ` · atrasado ${-t.days} d` : ''}</div></div></a>`))).join('')}</div>` : ''}
     ${await block('Atrasado', groups.late, 'danger')}${await block('Hoy', groups.today)}${await block('Mañana', groups.tomorrow)}${await block('Próximos días', groups.soon)}
     ${!all.length ? '<div class="card-note">Nada en las próximas dos semanas.</div>' : ''}
     ${recent.length ? `<div class="group-label">Hecho recientemente</div><div class="list">${recent.slice(0, 8).map((e) => `<div class="row"><span class="ico ${e.type}">${e.type === 'water' ? I.water : I.feed}</span><div class="grow"><div class="title">${EVENT[e.type].label} · ${esc(e.plant.name)}</div><div class="sub">${cap(relDays(e.date))}</div></div></div>`).join('')}</div>` : ''}`);
@@ -1177,7 +1228,9 @@ async function runAnalysis() {
     const imgs = [await photoBase64(s.photoId)];
     if (s.photo2) imgs.push(await photoBase64(s.photo2));
     const guides = (await allSpecies()).map((x) => (x.latin || '').toLowerCase()).filter(Boolean);
-    const result = await analyzePhoto(imgs, { plant, species, recent, knownSpecies: known, guides, onSpecies: (top) => {
+    const sosNow = state.sos && state.sos.plantId === s.plantId ? state.sos : null;
+    const symptoms = sosNow ? sosNow.symptoms.map((k) => (SYMPTOMS.find((x) => x[0] === k) || [k, k])[1].toLowerCase()) : [];
+    const result = await analyzePhoto(imgs, { plant, species, recent, knownSpecies: known, guides, symptoms, onSpecies: (top) => {
       clearInterval(timer);
       const st = document.getElementById('st');
       if (st) st.textContent = `Es ${top.commonNames?.[0] || top.latin} (${Math.round(top.score * 100)}%). Revisando su salud…`;
@@ -1193,6 +1246,7 @@ async function runAnalysis() {
     s.saved = false;
     if (plant) {
       await saveScanTo(plant, s);
+      if (sosNow && sosNow.step === 7) { const pl = await db.get('plants', plant.id); const st = pl.recovery?.steps.find((x) => x.d === 7); if (st && !st.done) { st.done = Date.now(); await db.put('plants', pl); } }
       if (!plant.speciesId) { plant.speciesId = s.species.id; await syncCare(plant, s.species); await db.put('plants', plant); }
     }
     renderScanResult();
@@ -1214,7 +1268,7 @@ async function saveScanTo(plant, s) {
 }
 
 function scanData(r) {
-  return { idSource: r.idSource || '', idScore: r.idScore || null, commonName: r.commonName, latin: r.latin, status: r.status, summary: r.summary, trend: r.trend || '', findings: r.findings || [], nextSteps: r.nextSteps || [], confidence: r.confidence };
+  return { idSource: r.idSource || '', idScore: r.idScore || null, commonName: r.commonName, latin: r.latin, status: r.status, diagnosisConfidence: r.diagnosisConfidence || '', summary: r.summary, trend: r.trend || '', findings: r.findings || [], nextSteps: r.nextSteps || [], confidence: r.confidence };
 }
 
 // Foto con flechas que señalan dónde está cada problema.
@@ -1255,6 +1309,16 @@ async function renderScanResult() {
     <div class="status-card ${cls}"><div class="st">${cls === 'ok' ? I.ok : I.alert} ${esc(r.status || 'Revisión')}</div>
       <p>${esc(r.summary || '')}</p>${trendTxt ? `<p><b>${trendTxt}</b></p>` : ''}</div>
     ${savedPlant ? `<div class="banner green">${I.check}<span>Guardado en el historial de <b>${esc(savedPlant.name)}</b>.</span></div>` : ''}
+    ${await (async () => {
+      const so = state.sos && savedPlant && state.sos.plantId === savedPlant.id ? state.sos : null;
+      if (!so && !(savedPlant && cls !== 'ok' && !savedPlant.recovery)) return '';
+      if (so && so.step === 7) return `<div class="plan-offer"><b>✓ Foto del día 7 lista</b><span>Brote la comparará con la revisión inicial. El día 14 compararás los resultados.</span></div>`;
+      const conf = r.diagnosisConfidence ? { alta: 'Alta', media: 'Media', baja: 'Baja' }[r.diagnosisConfidence] || r.diagnosisConfidence : '';
+      return `<div class="plan-offer">${so ? `<b>SOS para ${esc(savedPlant.name)}</b>` : `<b>¿Armamos un plan para ${esc(savedPlant.name)}?</b>`}
+        ${conf ? `<span>Confianza del diagnóstico: <b>${conf}</b>${conf !== 'Alta' ? ' · una foto de cerca de la zona afectada ayuda a afinarlo' : ''}</span>` : ''}
+        <span>Plan de 14 días: revisión hoy, comprobar el día 3, foto nueva el día 7 y comparar el día 14.</span>
+        <button class="btn btn-dark btn-sm" data-plan>🩺 Empezar plan de recuperación</button></div>`;
+    })()}
     ${(r.findings || []).length ? `<div class="section-title"><h2>Lo que veo</h2></div>${r.findings.some((f) => okBox(f.box)) ? markedPhoto(await photoURL(s.photoId, true), r.findings) + '<p class="small muted center" style="margin:6px 0 12px">Las flechas señalan dónde está cada problema.</p>' : ''}${r.findings.map((f, i) => `<div class="finding"><h3>${okBox(f.box) ? `<span class="fnum">${i + 1}</span>` : ''}${esc(cap(f.issue))}</h3><div class="ev">${esc(f.evidence)}</div><div class="ac">${I.check}<span>${esc(f.action)}</span></div></div>`).join('')}` : ''}
     ${(r.nextSteps || []).length ? `<div class="section-title"><h2>Qué hacer ahora</h2></div><ol class="steps">${r.nextSteps.map((x, i) => `<li><b>${i + 1}</b><span>${esc(x)}</span></li>`).join('')}</ol>` : ''}
     <div class="section-title"><h2>Cuidados</h2></div>
@@ -1268,7 +1332,16 @@ async function renderScanResult() {
     </div>
     <p class="legal">Diagnóstico orientativo hecho por IA a partir de fotos. Si la mata empeora rápido, confírmalo en un vivero.${r.idSource ? '<br>La identificación de especies usa la API de reconocimiento de Pl@ntNet (my.plantnet.org).' : ''}</p>`);
 
-  $view.querySelector('[data-new]').onclick = () => { state.scan = null; router(); };
+  $view.querySelector('[data-new]').onclick = () => { state.scan = null; state.sos = null; router(); };
+  const planBtn = $view.querySelector('[data-plan]');
+  if (planBtn) planBtn.onclick = async () => {
+    const pid = s.saved; const syms = state.sos && state.sos.plantId === pid ? state.sos.symptoms : [];
+    const ev = (await db.eventsFor(pid)).find((e) => e.type === 'scan');
+    await startRecovery(pid, syms, ev?.id);
+    state.sos = null; state.scan = null; confetti();
+    toast('Plan de recuperación creado 🩺');
+    location.hash = `#/mata/${pid}`;
+  };
   const cf = $view.querySelector('[data-confirm]');
   if (cf) cf.onclick = async () => {
     const file = await pickPhoto(); if (!file) return;
@@ -1402,12 +1475,15 @@ async function viewGuide(q, id) {
   let mineHtml = '';
   for (const p of mine) mineHtml += `<a class="row" href="#/mata/${p.id}"><div class="thumb">${await plantImg(p)}</div><div class="grow"><div class="title">${esc(p.name)}</div><div class="sub">${esc(p.location || '')}</div></div></a>`;
 
-  render(`${backBar('#/guias', `<button class="heart ${favs.has(id) ? 'on' : ''}" data-fav="${id}" aria-label="Favorita">${I.heart}</button>`)}
+  render(`${backBar('#/guias', `<button class="heart ${favs.has(id) ? 'on' : ''}" data-fav="${id}" aria-label="Lista de deseos">${I.heart}</button>`)}
     <div class="cover" style="aspect-ratio:16/11">${await speciesImg(sp)}</div>
     <p class="hint wiki-credit" style="margin:6px 4px 0">Foto de referencia: Wikipedia / Wikimedia Commons</p>
     <div class="detail-head"><h1>${esc(sp.name)}</h1><p><i>${esc(sp.latin)}</i></p></div>
     <div class="tags" style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 14px">${sp.easy ? '<span class="chip ok">Fácil de cuidar</span>' : '<span class="chip">Requiere atención</span>'}<span class="chip">${esc(sp.style)}</span>${(sp.levels || []).map((l) => `<span class="chip">${I.sun} ${LIGHT_LEVELS[l]}</span>`).join('')}${sp.toxic ? '<span class="chip warn">Tóxica para mascotas</span>' : '<span class="chip ok">Segura con mascotas</span>'}</div>
     ${sp.detail ? `<p style="line-height:1.55;margin:0 0 16px">${esc(sp.detail)}</p>` : ''}
+    ${mine.length ? await toxicWarning(sp) : ''}
+    ${await fitCard(sp)}
+    ${mine.length ? '' : `<button class="btn ${favs.has(id) ? 'btn-soft' : 'btn-dark'} btn-block" data-wish style="margin:12px 0 4px">${favs.has(id) ? '✓ En tu lista de deseos' : '♡ Agregar a mi lista de deseos'}</button>`}
     <div class="info-block">${careRows(sp)}</div>
     ${mine.length ? `<div class="section-title"><h2>Tus matas</h2><span class="count">${mine.length}</span></div><div class="list">${mineHtml}</div>` : ''}
     <div class="stack" style="margin-top:18px">
@@ -1417,11 +1493,22 @@ async function viewGuide(q, id) {
     ${sp.source === 'ia' ? '<p class="legal">Guía creada por el escáner de Brote con IA.</p>' : ''}`);
   wireBack();
   wireHearts($view, favs);
+  const wb = $view.querySelector('[data-wish]');
+  if (wb) wb.onclick = async () => { const f2 = new Set(await db.setting('favorites', [])); f2.has(id) ? f2.delete(id) : f2.add(id); await db.set('favorites', [...f2]); toast(f2.has(id) ? '♡ Guardada en tu lista de deseos' : 'Quitada de tu lista'); viewGuide(q, id); };
+  const hb = $view.querySelector('[data-home]');
+  if (hb) hb.onclick = () => homeSheet(() => viewGuide(q, id));
 }
 
 // ---------------- Encuentra tu mata ----------------
 async function viewFinder() {
   const f = state.finder;
+  if (!state.finderProfiled) {
+    state.finderProfiled = true;
+    const pr = await getProfile();
+    if (hasPets(pr) || pr.kids) f.tags.includes('pets') || f.tags.push('pets');
+    if (pr.exp === 'principiante') f.tags.includes('beginner') || f.tags.push('beginner');
+    if (pr.time === 'poco') f.tags.includes('travel') || f.tags.push('travel');
+  }
   const species = await allSpecies();
   const favs = new Set(await db.setting('favorites', []));
   const qn = (f.q || '').trim().toLowerCase();
@@ -1431,14 +1518,15 @@ async function viewFinder() {
     : species.filter((p) => { if (f.fav) return favs.has(p.id); const t = speciesTags(p); return (f.level === -1 || (p.levels || []).includes(f.level)) && (f.shape === 'Todas' || p.style === f.shape) && f.tags.every((k) => t[k]); });
   let cards = '';
   for (const s of matches) cards += await guideCard(s, 0, favs.has(s.id));
-  const emptyMsg = qn ? `No tengo “${esc(f.q)}” en las guías todavía.` : f.fav ? 'Toca el corazón de una mata para guardarla.' : 'Prueba otra forma o ajusta el filtro de cuidado.';
+  const emptyMsg = qn ? `No tengo “${esc(f.q)}” en las guías todavía.` : f.fav ? 'Toca el corazón de una mata para guardarla en tu lista de deseos y tenerla presente antes de comprarla.' : 'Prueba otra forma o ajusta el filtro de cuidado.';
 
   render(`${backBar('#/')}
     <h1 class="page-title">Encuentra tu mata</h1>
     <p class="page-sub">Filtra según tu espacio o pídele ideas al experto.</p>
     <div class="search">${I.search}<input class="input" id="fq" placeholder="Buscar entre ${species.length} matas…" value="${esc(f.q || '')}" autocomplete="off"></div>
     ${qn || f.fav ? '' : await (async () => { const strip = await recoStrip(8); return strip ? `<div class="section-title" style="margin-top:8px"><h2 style="font-size:21px">Te podrían gustar</h2></div><p class="hint" style="margin:-6px 4px 10px">Según las matas que ya tienes.</p>${strip}` : ''; })()}
-    ${qn ? '' : `<div class="tabs2"><button data-v="0" class="${!f.fav ? 'on' : ''}">Para mi espacio</button><button data-v="1" class="${f.fav ? 'on' : ''}">Favoritas</button></div>`}
+    ${qn ? '' : `<div class="tabs2"><button data-v="0" class="${!f.fav ? 'on' : ''}">Para mi espacio</button><button data-v="1" class="${f.fav ? 'on' : ''}">Mi lista de deseos</button></div>`}
+    ${qn || f.fav ? '' : `<a class="wx-ask" href="#/luz" style="text-decoration:none;margin:0 0 12px"><span>☀️</span><span><b>¿Qué mata va en ese rincón?</b>Mide la luz y te digo cuáles funcionan.</span></a>`}
     ${!f.fav && !qn ? `<div class="filters">
       <div class="frow"><span style="display:flex;gap:6px;align-items:center"><span style="width:20px">${I.sun}</span> Luz</span><select class="input" id="fl"><option value="-1" ${f.level === -1 ? 'selected' : ''}>Cualquiera</option>${LIGHT_LEVELS.map((l, i) => `<option value="${i}" ${i === f.level ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div class="frow"><span style="display:flex;gap:6px;align-items:center"><span style="width:20px">${I.leaf}</span> Forma</span><select class="input" id="fs">${SHAPES.map((s) => `<option ${s === f.shape ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
@@ -1584,8 +1672,540 @@ async function viewAssistant(q = {}) {
   }
 }
 
+// ================= Perfil de hogar =================
+const PROFILE_DEF = { dogs: false, cats: false, kids: false, time: '', exp: '' };
+async function getProfile() { return { ...PROFILE_DEF, ...((await db.setting('profile', null)) || {}) }; }
+const hasPets = (pr) => pr.dogs || pr.cats;
+function petWho(pr) { return [pr.dogs && 'perros', pr.cats && 'gatos', pr.kids && 'niños pequeños'].filter(Boolean).join(' y '); }
+
+function homeSheet(done) {
+  getProfile().then((pr) => {
+    const seg = (id, opts, val) => `<div class="seg" id="${id}">${opts.map(([v, l]) => `<button type="button" data-v="${v}" class="${v === val ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+    sheet(`<h2>Cuéntale a Brote de tu hogar</h2><p class="lead">Así te recomienda matas seguras y te avisa si alguna es tóxica para tu familia.</p>
+      <div class="toggle"><span>🐶 Tengo perros</span><button class="switch ${pr.dogs ? 'on' : ''}" data-k="dogs" aria-label="Tengo perros"></button></div>
+      <div class="toggle"><span>🐱 Tengo gatos</span><button class="switch ${pr.cats ? 'on' : ''}" data-k="cats" aria-label="Tengo gatos"></button></div>
+      <div class="toggle"><span>🧒 Hay niños pequeños en casa</span><button class="switch ${pr.kids ? 'on' : ''}" data-k="kids" aria-label="Hay niños pequeños"></button></div>
+      <div class="field" style="margin-top:12px"><span class="label">¿Cuánto tiempo les puedes dedicar?</span>${seg('p-time', [['poco', 'Poco'], ['medio', 'Algo'], ['mucho', 'Bastante']], pr.time)}</div>
+      <div class="field"><span class="label">¿Qué experiencia tienes con matas?</span>${seg('p-exp', [['principiante', 'Estoy empezando'], ['algo', 'Algo'], ['experta', 'Mucha']], pr.exp)}</div>
+      <button class="btn btn-dark btn-block" data-ok>Guardar</button>`, (el, close) => {
+      el.querySelectorAll('[data-k]').forEach((b) => b.onclick = () => { pr[b.dataset.k] = b.classList.toggle('on'); });
+      ['time', 'exp'].forEach((k) => el.querySelectorAll(`#p-${k} button`).forEach((b) => b.onclick = () => { pr[k] = b.dataset.v; el.querySelectorAll(`#p-${k} button`).forEach((x) => x.classList.toggle('on', x === b)); }));
+      el.querySelector('[data-ok]').onclick = async () => { await db.set('profile', pr); state.finderProfiled = false; close(); toast('Listo, Brote ya conoce tu hogar 🏡'); done && done(); };
+    });
+  });
+}
+
+// Advertencia de toxicidad según el hogar.
+async function toxicWarning(sp) {
+  if (!sp || !sp.toxic) return '';
+  const pr = await getProfile();
+  const who = petWho({ ...pr, kids: pr.kids });
+  if (!who) return '';
+  return `<div class="banner danger-soft">⚠️ <span><b>Cuidado: tienes ${who}.</b> ${esc(sp.name)} es tóxica si la muerden o la comen. ${esc(sp.toxicNote || 'Ponla fuera de su alcance.')}</span></div>`;
+}
+
+// ================= Recordatorios =================
+const REM_DEF = { open: true, water: true, feed: true, sos: true, weather: true, hour: '08:00' };
+async function getRem() { return { ...REM_DEF, ...((await db.setting('reminders', null)) || {}) }; }
+
+function icsDate(ts, hour) {
+  const d = new Date(ts); const [h, m] = (hour || '08:00').split(':').map(Number); d.setHours(h, m, 0, 0);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}T${p(d.getHours())}${p(d.getMinutes())}00`;
+}
+async function buildICS() {
+  const rem = await getRem();
+  const L = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Brote//ES', 'CALSCALE:GREGORIAN', 'X-WR-CALNAME:Brote'];
+  const stamp = icsDate(Date.now(), '00:00');
+  const ev = (uidv, start, title, desc, rrule) => {
+    L.push('BEGIN:VEVENT', `UID:${uidv}@brote`, `DTSTAMP:${stamp}`, `DTSTART:${start}`, 'DURATION:PT15M', `SUMMARY:${title}`, `DESCRIPTION:${desc}`);
+    if (rrule) L.push(`RRULE:${rrule}`);
+    L.push('BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${title}`, 'TRIGGER:PT0M', 'END:VALARM', 'END:VEVENT');
+  };
+  let n = 0;
+  for (const p of await plants()) {
+    if (rem.water && p.waterEvery) { ev(`w-${p.id}`, icsDate(Math.max(nextDue(p, 'water'), startOfDay()), rem.hour), `💧 Regar ${p.name}`, `Revisa la tierra antes de regar. Marca el riego en Brote.`, `FREQ=DAILY;INTERVAL=${p.waterEvery};COUNT=40`); n++; }
+    if (rem.feed && p.feedEvery) { ev(`f-${p.id}`, icsDate(Math.max(nextDue(p, 'feed'), startOfDay()), rem.hour), `🌱 Abonar ${p.name}`, 'Abono según su guía en Brote.', `FREQ=DAILY;INTERVAL=${p.feedEvery};COUNT=12`); n++; }
+    if (rem.sos && p.recovery && !p.recovery.done) for (const st of p.recovery.steps.filter((x) => !x.done)) { ev(`s-${p.id}-${st.d}`, icsDate(startOfDay(p.recovery.start) + (st.d - 1) * DAY, rem.hour), `🩺 ${p.name}: ${st.t}`, 'Plan de recuperación en Brote.', null); n++; }
+  }
+  L.push('END:VCALENDAR');
+  return { text: L.join('\r\n'), n };
+}
+async function exportCalendar() {
+  const { text, n } = await buildICS();
+  if (!n) { toast('No hay recordatorios para agregar'); return; }
+  const file = new File([text], 'Brote recordatorios.ics', { type: 'text/calendar' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: 'Recordatorios de Brote' }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const url = URL.createObjectURL(file);
+  const a = document.createElement('a'); a.href = url; a.download = file.name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+// ================= Plan de recuperación (SOS) =================
+const SYMPTOMS = [['amarillas', 'Hojas amarillas'], ['manchas', 'Manchas oscuras'], ['caidas', 'Hojas caídas o blandas'], ['insectos', 'Insectos o telitas'], ['puntas', 'Puntas secas'], ['nocrece', 'No crece']];
+const PLAN_STEPS = [[1, 'Revisión inicial'], [3, 'Comprobar su evolución'], [7, 'Tomar una nueva foto'], [14, 'Comparar resultados']];
+
+async function sosTasks() {
+  const out = [];
+  for (const p of await plants()) {
+    const r = p.recovery; if (!r || r.done) continue;
+    for (const st of r.steps) {
+      if (st.done) continue;
+      const due = startOfDay(r.start) + (st.d - 1) * DAY;
+      const days = daysFromToday(due);
+      if (days <= 0) out.push({ plant: p, step: st, due, days });
+      break; // solo el siguiente paso pendiente
+    }
+  }
+  return out;
+}
+async function startRecovery(plantId, symptoms, scanEventId) {
+  const p = await db.get('plants', plantId);
+  p.recovery = { start: Date.now(), symptoms, scan: scanEventId || null, done: false, steps: PLAN_STEPS.map(([d, t]) => ({ d, t, done: d === 1 ? Date.now() : null })) };
+  await db.put('plants', p);
+  await db.put('events', { id: uid(), plantId, type: 'note', date: Date.now(), note: `Empezó plan de recuperación${symptoms.length ? ': ' + symptoms.map((k) => (SYMPTOMS.find((x) => x[0] === k) || [k, k])[1].toLowerCase()).join(', ') : ''}.` });
+  return p;
+}
+async function doRecoveryStep(p, st) {
+  if (st.d === 7) { state.sos = { plantId: p.id, symptoms: p.recovery.symptoms, step: 7 }; location.hash = `#/escanear?plant=${p.id}`; return; }
+  if (st.d === 14) {
+    const pl = await db.get('plants', p.id);
+    pl.recovery.steps.find((x) => x.d === 14).done = Date.now(); pl.recovery.done = Date.now();
+    await db.put('plants', pl);
+    await db.put('events', { id: uid(), plantId: p.id, type: 'note', date: Date.now(), note: 'Completó su plan de recuperación. 💚' });
+    confetti(); toast('¡Plan completado! 💚');
+    location.hash = (await photoList(pl, await db.eventsFor(p.id))).length >= 2 ? `#/comparar/${p.id}` : `#/mata/${p.id}`;
+    return;
+  }
+  const pl = await db.get('plants', p.id);
+  pl.recovery.steps.find((x) => x.d === st.d).done = Date.now();
+  await db.put('plants', pl);
+  cheer('¡Anotado!');
+}
+function recoveryCard(p) {
+  const r = p.recovery; if (!r) return '';
+  const next = r.steps.find((x) => !x.done);
+  const dueTxt = (st) => { const d = daysFromToday(startOfDay(r.start) + (st.d - 1) * DAY); return d < 0 ? `atrasado ${-d} d` : d === 0 ? 'hoy' : d === 1 ? 'mañana' : `en ${d} días`; };
+  return `<div class="section-title"><h2>${r.done ? 'Se recuperó 💚' : 'Plan de recuperación'}</h2></div>
+    <div class="plan">${r.steps.map((st) => `<div class="pstep ${st.done ? 'done' : st === next ? 'next' : ''}"><b>Día ${st.d}</b><span>${st.t}</span><em>${st.done ? '✓' : dueTxt(st)}</em></div>`).join('')}
+    ${next ? `<button class="btn btn-dark btn-sm btn-block" data-step="${next.d}" style="margin-top:10px">${next.d === 7 ? `${I.camera} Tomar la foto nueva` : next.d === 14 ? `${I.compare} Comparar y terminar` : `${I.check} Hecho: ${next.t.toLowerCase()}`}</button>` : ''}</div>`;
+}
+
+async function viewSOS(q = {}) {
+  const list = await plants();
+  if (!list.length) { render(`${backBar('#/')}<h1 class="page-title">SOS, mi mata</h1><div class="empty"><p>Primero agrega una mata.</p><a class="btn btn-dark" href="#/nueva">${I.plus} Añadir mata</a></div>`); return; }
+  const sel = new Set();
+  let pid = q.plant || (list.length === 1 ? list[0].id : '');
+  const draw = async () => {
+    render(`${backBar(pid && q.plant ? `#/mata/${pid}` : '#/')}
+      <div class="sos-head">${mascot('worried', 'mascot')}<div><h1 class="page-title" style="margin:0">SOS, mi mata</h1><p class="page-sub" style="margin:4px 0 0">Cuéntame qué ves y te armo un plan para recuperarla.</p></div></div>
+      <div class="field"><span class="label">¿Cuál mata?</span><div class="pick-plants">${(await Promise.all(list.map(async (p) => `<button data-p="${p.id}" class="${p.id === pid ? 'on' : ''}"><span class="pp-img">${await plantImg(p)}</span>${esc(p.name)}</button>`))).join('')}</div></div>
+      <div class="field"><span class="label">¿Qué le notas? Puedes elegir varias</span><div class="tagchips sos-chips">${SYMPTOMS.map(([k, l]) => `<button type="button" data-s="${k}" class="${sel.has(k) ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+      <button class="btn btn-dark btn-block" data-go ${pid && sel.size ? '' : 'disabled'}>${I.scan} Tomar foto y analizar</button>
+      <p class="hint center" style="margin-top:8px">Después del análisis verás las posibles causas, qué tan seguro está Brote y un plan de 14 días.</p>`);
+    $view.querySelectorAll('[data-p]').forEach((b) => b.onclick = () => { pid = b.dataset.p; draw(); });
+    $view.querySelectorAll('[data-s]').forEach((b) => b.onclick = () => { const k = b.dataset.s; sel.has(k) ? sel.delete(k) : sel.add(k); draw(); });
+    $view.querySelector('[data-go]').onclick = () => { state.sos = { plantId: pid, symptoms: [...sel] }; location.hash = `#/escanear?plant=${pid}`; };
+  };
+  draw();
+}
+
+// ================= Mascota: ánimo y frases =================
+function cheer(text = '¡Bien hecho!') {
+  const el = document.createElement('div'); el.className = 'cheer';
+  el.innerHTML = `${mascot('happy', 'mascot')}<span>${esc(text)}</span>`;
+  document.body.appendChild(el); setTimeout(() => el.remove(), 1900);
+}
+async function mascotState({ list, due, sickList, empty }) {
+  const pr = await getProfile();
+  const evs = await db.all('events');
+  const prevOpen = state.prevOpen || Date.now();
+  const away = Math.floor((Date.now() - prevOpen) / DAY);
+  const todayMD = new Date().toISOString().slice(5, 10);
+  const bday = list.find((p) => { const d = new Date(p.created); const yrs = new Date().getFullYear() - d.getFullYear(); return yrs >= 1 && `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` === todayMD; });
+  const leaf = evs.some((e) => e.type === 'leaf' && Date.now() - e.date < 2 * DAY);
+  const sos = (await sosTasks()).length;
+  if (empty) return { mood: 'happy', text: pr.exp === 'principiante' ? 'Vamos paso a paso. Yo te acompaño.' : '¡Hola! Soy Brote. Te ayudo a cuidar tus matas.' };
+  if (bday) return { mood: 'party', text: '¡Hoy celebramos un año creciendo juntos!', link: `#/crecimiento/${bday.id}` };
+  if (leaf) return { mood: 'party', text: '¡Tenemos una nueva integrante! 🌿' };
+  if (away >= 3) return { mood: 'happy', text: 'Tenemos mucho que contarnos por aquí.' };
+  if (sickList.length) return { mood: 'worried', text: sickList.length === 1 ? 'Una mata necesita atención' : `${sickList.length} matas necesitan atención`, link: `#/mata/${sickList[0].p.id}` };
+  if (sos) return { mood: 'worried', text: 'Hoy toca un paso de recuperación', link: '#/agenda' };
+  if (due.length) return { mood: 'thirsty', text: 'Alguien quiere que le eches un vistazo 💧', link: '#/agenda' };
+  if (pr.exp === 'principiante' && list.length < 4) return { mood: 'happy', text: 'Vamos paso a paso. Yo te acompaño.' };
+  return { mood: 'happy', text: '¡Qué buena mano tienes!' };
+}
+
+// ================= Logros =================
+const ACH = [
+  ['first', '🌱', 'Mi primer brote', 'Registrar tu primera mata.'],
+  ['month', '🍃', 'Buena mano', 'Completar un mes de seguimiento con una mata.'],
+  ['five', '🌿', 'La familia crece', 'Registrar cinco matas.'],
+  ['flower', '🌸', 'Primera flor', 'Registrar una floración.'],
+  ['second', '🪴', 'Segunda oportunidad', 'Completar un plan de recuperación.'],
+  ['hunter', '📸', 'Cazadora de brotes', 'Registrar diez momentos de crecimiento.'],
+  ['year', '🌳', 'Un año creciendo', 'Cumplir un año con una mata.'],
+];
+async function achievements() {
+  const list = (await plants()).filter((p) => !p.demo);
+  const ids = new Set(list.map((p) => p.id));
+  const evs = (await db.all('events')).filter((e) => ids.has(e.plantId));
+  const age = (p) => (Date.now() - p.created) / DAY;
+  const got = {
+    first: list.length >= 1, five: list.length >= 5,
+    month: list.some((p) => age(p) >= 30 && evs.filter((e) => e.plantId === p.id && e.type !== 'created').length >= 3),
+    flower: evs.some((e) => e.type === 'flower'),
+    second: list.some((p) => p.recovery && p.recovery.done),
+    hunter: evs.filter((e) => ['leaf', 'flower', 'height', 'photo'].includes(e.type)).length >= 10,
+    year: list.some((p) => age(p) >= 365),
+  };
+  return ACH.map(([k, icon, title, how]) => ({ k, icon, title, how, got: !!got[k] }));
+}
+async function checkAchievements() {
+  const seen = new Set((await db.setting('achSeen', [])) || []);
+  const all = await achievements();
+  const fresh = all.filter((a) => a.got && !seen.has(a.k));
+  if (!fresh.length) return;
+  await db.set('achSeen', all.filter((a) => a.got).map((a) => a.k));
+  const a = fresh[fresh.length - 1];
+  confetti();
+  sheet(`<div class="center"><div class="ach-big">${a.icon}</div><h2>¡Logro desbloqueado!</h2><p class="lead"><b>${a.title}</b> · ${a.how}</p>
+    <div class="stack"><a class="btn btn-dark btn-block" href="#/logros">Ver mis logros</a><button class="btn btn-soft btn-block" data-x>Seguir</button></div></div>`, (el, close) => {
+    el.querySelector('[data-x]').onclick = close; el.querySelector('a').addEventListener('click', close);
+  });
+}
+async function viewAchievements() {
+  const all = await achievements();
+  const n = all.filter((a) => a.got).length;
+  render(`${backBar('#/')}<h1 class="page-title">Mis logros</h1><p class="page-sub">${n} de ${all.length}. Se ganan cuidando, no regando de más.</p>
+    <div class="ach-grid">${all.map((a) => `<div class="ach ${a.got ? 'got' : ''}"><span>${a.icon}</span><b>${a.title}</b><small>${a.how}</small></div>`).join('')}</div>`);
+}
+
+// ================= Diario de crecimiento =================
+async function growthData(p) {
+  const ev = await db.eventsFor(p.id);
+  const heights = ev.filter((e) => e.type === 'height' && e.value).sort((a, b) => a.date - b.date);
+  const flowers = ev.filter((e) => e.type === 'flower').sort((a, b) => a.date - b.date);
+  return {
+    ev, heights, flowers,
+    leaves: ev.filter((e) => e.type === 'leaf').length,
+    days: Math.max(0, Math.floor((Date.now() - p.created) / DAY)),
+    height: heights.length ? heights[heights.length - 1].value : null,
+    firstHeight: heights.length ? heights[0].value : null,
+    photos: await photoList(p, ev),
+  };
+}
+function heightSheet(p, done) {
+  sheet(`<h2>¿Cuánto mide ${esc(p.name)}?</h2><p class="lead">Mide desde la tierra hasta la hoja más alta.</p>
+    <div class="stepper big-step"><button type="button" data-d="-1">−</button><input id="hv" inputmode="decimal" value=""><button type="button" data-d="1">+</button></div>
+    <p class="hint center">centímetros</p><button class="btn btn-dark btn-block" data-ok>Guardar altura</button>`, async (el, close) => {
+    const g = await growthData(p); const inp = el.querySelector('#hv'); inp.value = g.height || '';
+    el.querySelectorAll('[data-d]').forEach((b) => b.onclick = () => { inp.value = Math.max(0, (parseFloat(inp.value) || 0) + Number(b.dataset.d)); });
+    el.querySelector('[data-ok]').onclick = async () => {
+      const v = Math.round((parseFloat(String(inp.value).replace(',', '.')) || 0) * 10) / 10; if (!v) return;
+      await db.put('events', { id: uid(), plantId: p.id, type: 'height', date: Date.now(), value: v, note: `Mide ${v} cm.` });
+      close(); cheer(g.height && v > g.height ? `¡Creció ${Math.round((v - g.height) * 10) / 10} cm!` : '¡Anotado!'); done && done();
+    };
+  });
+}
+async function viewGrowth(q, id) {
+  const p = await db.get('plants', id); if (!p) { location.hash = '#/'; return; }
+  const sp = await speciesById(p.speciesId);
+  const g = await growthData(p);
+  // Mes a mes: la última foto de cada mes.
+  const months = new Map();
+  for (const ph of g.photos) { const d = new Date(ph.date); const k = `${d.getFullYear()}-${d.getMonth()}`; if (!months.has(k) || months.get(k).date < ph.date) months.set(k, ph); }
+  const monthList = [...months.values()].sort((a, b) => a.date - b.date);
+  const maxH = Math.max(1, ...g.heights.map((h) => h.value));
+  render(`${backBar(`#/mata/${id}`)}
+    <h1 class="page-title">Así has crecido</h1><p class="page-sub">${esc(p.name)}${sp ? ` · ${esc(sp.name)}` : ''}</p>
+    <div class="gstats">
+      <div><b>${g.days}</b><span>${g.days === 1 ? 'día' : 'días'} juntas</span></div>
+      <div><b>${g.leaves}</b><span>${g.leaves === 1 ? 'hoja nueva' : 'hojas nuevas'}</span></div>
+      <div><b>${g.height ? g.height + ' cm' : '—'}</b><span>${g.height && g.firstHeight && g.height > g.firstHeight ? `+${Math.round((g.height - g.firstHeight) * 10) / 10} cm` : 'de altura'}</span></div>
+      <div><b>${g.flowers.length ? '🌸' : '—'}</b><span>${g.flowers.length ? 'floreó el ' + fmtDate(g.flowers[0].date, { day: 'numeric', month: 'short' }) : 'aún sin flor'}</span></div>
+    </div>
+    <div class="gacts">
+      <button data-g="photo">${I.camera}<span>Foto de hoy</span></button>
+      <button data-g="height">📏<span>Altura</span></button>
+      <button data-g="leaf">🌿<span>Hoja nueva</span></button>
+      <button data-g="flower">🌸<span>${g.flowers.length ? 'Floreó' : 'Primera flor'}</span></button>
+    </div>
+    ${g.photos.length >= 2 ? `<div class="btn-row" style="margin-top:14px"><a class="btn btn-soft" href="#/comparar/${id}">${I.compare} Comparar</a><button class="btn btn-dark" data-video>▶ Ver su crecimiento</button></div>` : `<div class="card-note small" style="margin-top:14px">Toma una foto cada semana o cada mes. Con dos fotos ya puedes compararlas deslizando y ver el video de su crecimiento.</div>`}
+    ${monthList.length ? `<div class="section-title"><h2>Mes a mes</h2></div><div class="months">${(await Promise.all(monthList.map(async (ph) => `<figure><img src="${await photoURL(ph.id)}" alt=""><figcaption>${cap(fmtDate(ph.date, { month: 'short', year: 'numeric' }))}</figcaption></figure>`))).join('')}</div>` : ''}
+    ${g.heights.length ? `<div class="section-title"><h2>Altura</h2></div><div class="hbars">${g.heights.slice(-8).map((h) => `<div><span style="height:${Math.max(6, (h.value / maxH) * 100)}%"></span><b>${h.value}</b><small>${fmtDate(h.date, { day: 'numeric', month: 'short' })}</small></div>`).join('')}</div>` : ''}
+    <div class="section-title"><h2>Compártelo</h2></div>
+    <button class="btn btn-dark btn-block" data-story>${I.share} Crear historia para Instagram</button>`);
+  const again = () => viewGrowth(q, id);
+  $view.querySelectorAll('[data-g]').forEach((b) => b.onclick = async () => {
+    const k = b.dataset.g;
+    if (k === 'height') return heightSheet(p, again);
+    if (k === 'photo') { const file = await pickPhoto(); if (!file) return; const pid = await savePhoto(file); await db.put('events', { id: uid(), plantId: id, type: 'photo', date: Date.now(), photoId: pid }); cheer('¡Foto guardada!'); return again(); }
+    if (k === 'leaf') { await db.put('events', { id: uid(), plantId: id, type: 'leaf', date: Date.now(), note: g.leaves ? `Ya van ${g.leaves + 1} hojas nuevas contigo.` : 'Su primera hoja nueva contigo.' }); await again(); return celebrate(p, g.leaves + 1); }
+    if (k === 'flower') { await db.put('events', { id: uid(), plantId: id, type: 'flower', date: Date.now(), note: g.flowers.length ? 'Volvió a florecer.' : '¡Su primera flor contigo!' }); confetti(); cheer(g.flowers.length ? '¡Floreció otra vez!' : '¡Primera flor! 🌸'); await again(); checkAchievements(); }
+  });
+  const v = $view.querySelector('[data-video]'); if (v) v.onclick = () => growthVideo(p, g);
+  $view.querySelector('[data-story]').onclick = () => storyCard(p, sp, g);
+}
+
+async function drawCover(ctx, img, x, y, w, h) {
+  const sc = Math.max(w / img.width, h / img.height);
+  ctx.drawImage(img, x + (w - img.width * sc) / 2, y + (h - img.height * sc) / 2, img.width * sc, img.height * sc);
+}
+async function growthVideo(p, g) {
+  const imgs = [];
+  for (const ph of g.photos) { try { imgs.push({ img: await loadImg(await photoURL(ph.id, true)), date: ph.date }); } catch { /* */ } }
+  if (imgs.length < 2) return;
+  const W = 720, H = 1280; const c = document.createElement('canvas'); c.width = W; c.height = H; const ctx = c.getContext('2d');
+  const frame = (i, alpha = 1) => {
+    const a = imgs[i];
+    ctx.fillStyle = '#E8F3EC'; ctx.fillRect(0, 0, W, H);
+    ctx.save(); ctx.beginPath(); ctx.roundRect(40, 120, W - 80, 960, 40); ctx.clip(); ctx.globalAlpha = alpha; drawCover(ctx, a.img, 40, 120, W - 80, 960); ctx.restore(); ctx.globalAlpha = 1;
+    ctx.fillStyle = '#1A4D3B'; ctx.font = '800 54px Nunito, system-ui, sans-serif'; ctx.fillText(p.name.slice(0, 22), 50, 84);
+    ctx.font = '700 40px Nunito, system-ui, sans-serif'; ctx.fillText(cap(fmtDate(a.date, { day: 'numeric', month: 'long', year: 'numeric' })), 50, 1150);
+    const d = Math.max(0, Math.floor((a.date - p.created) / DAY));
+    ctx.font = '600 32px Nunito, system-ui, sans-serif'; ctx.fillStyle = '#3F6B5A'; ctx.fillText(`Día ${d} juntas · Cuidada con Brote 🌱`, 50, 1210);
+  };
+  sheet(`<h2>Así has crecido</h2><div class="vid-wrap"><canvas id="vc" width="${W}" height="${H}"></canvas></div><div style="height:12px"></div><button class="btn btn-dark btn-block" data-save hidden>${I.download} Guardar video</button><p class="hint center" id="vh">Reproduciendo…</p>`, (el) => {
+    const vc = el.querySelector('#vc').getContext('2d');
+    let i = 0, t0 = performance.now(), stop = false, rec = null, chunks = [];
+    const per = 1300;
+    const canRec = typeof MediaRecorder !== 'undefined' && c.captureStream;
+    const mime = canRec ? ['video/mp4', 'video/webm;codecs=vp9', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m)) : null;
+    if (mime) { try { rec = new MediaRecorder(c.captureStream(30), { mimeType: mime }); rec.ondataavailable = (e) => e.data.size && chunks.push(e.data); rec.start(); } catch { rec = null; } }
+    const tick = (now) => {
+      if (stop || !el.isConnected) { stop = true; try { rec && rec.state !== 'inactive' && rec.stop(); } catch { /* */ } return; }
+      const k = (now - t0) / per; i = Math.floor(k);
+      if (i >= imgs.length) {
+        stop = true;
+        if (rec) { rec.onstop = () => { const blob = new Blob(chunks, { type: mime }); const ext = mime.includes('mp4') ? 'mp4' : 'webm'; const file = new File([blob], `${p.name} crecimiento.${ext}`, { type: mime.split(';')[0] }); const sv = el.querySelector('[data-save]'); sv.hidden = false; el.querySelector('#vh').textContent = 'Listo. Puedes guardarlo o compartirlo.'; sv.onclick = async () => { if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; } } const u = URL.createObjectURL(file); const a = document.createElement('a'); a.href = u; a.download = file.name; document.body.appendChild(a); a.click(); a.remove(); }; }; rec.stop(); }
+        else el.querySelector('#vh').textContent = 'Este celular no permite guardar el video, pero puedes crear la historia para Instagram.';
+        return;
+      }
+      const f = k - i; frame(i, f < 0.25 ? f / 0.25 : 1);
+      vc.drawImage(c, 0, 0);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+async function storyCard(p, sp, g) {
+  toast('Preparando tu historia…');
+  const W = 1080, H = 1920; const c = document.createElement('canvas'); c.width = W; c.height = H; const ctx = c.getContext('2d');
+  ctx.fillStyle = '#DDEDDC'; ctx.fillRect(0, 0, W, H);
+  ctx.save(); ctx.beginPath(); ctx.roundRect(80, 120, W - 160, 1150, 64); ctx.clip();
+  try { const url = await photoURL((g.photos[g.photos.length - 1] || {}).id || p.photoId, true); if (!url) throw 0; drawCover(ctx, await loadImg(url), 80, 120, W - 160, 1150); }
+  catch { ctx.fillStyle = '#CFE6D6'; ctx.fillRect(80, 120, W - 160, 1150); try { const im = await loadImg(URL.createObjectURL(new Blob([plantArt(sp?.style, hashCode(p.id)).replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg" width="700" height="700"')], { type: 'image/svg+xml' }))); ctx.drawImage(im, 190, 340, 700, 700); } catch { /* */ } }
+  ctx.restore();
+  try { const im = await loadImg(URL.createObjectURL(new Blob([mascot('party').replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="266"')], { type: 'image/svg+xml' }))); ctx.drawImage(im, W - 380, 1150, 300, 266); } catch { /* */ }
+  ctx.fillStyle = '#1A4D3B';
+  ctx.font = '800 92px Nunito, system-ui, sans-serif'; ctx.fillText(`${g.days} ${g.days === 1 ? 'día' : 'días'}`, 90, 1400);
+  ctx.font = '700 62px Nunito, system-ui, sans-serif'; ctx.fillText('creciendo juntas. 🌱', 90, 1480);
+  const bits = [g.leaves ? `${g.leaves} ${g.leaves === 1 ? 'hoja nueva' : 'hojas nuevas'}` : '', g.height ? `ya mide ${g.height} cm` : '', g.flowers.length ? 'ya floreó 🌸' : ''].filter(Boolean);
+  ctx.font = '600 46px Nunito, system-ui, sans-serif'; ctx.fillStyle = '#2E5B49';
+  const line = bits.length ? `Mi ${(sp?.name || p.name).toLowerCase()} tiene ${bits.join(' y ')}.` : `Mi ${(sp?.name || p.name).toLowerCase()} y yo seguimos creciendo.`;
+  const words = line.split(' '); let row = '', y = 1580;
+  for (const w of words) { if (ctx.measureText(row + w).width > W - 180) { ctx.fillText(row, 90, y); row = ''; y += 62; } row += w + ' '; }
+  ctx.fillText(row, 90, y);
+  ctx.font = '700 40px Nunito, system-ui, sans-serif'; ctx.fillStyle = '#1A4D3B'; ctx.fillText('Cuidada con Brote', 90, 1820);
+  const blob = await new Promise((ok) => c.toBlob(ok, 'image/png'));
+  const file = new File([blob], `${p.name.replace(/[^\p{L}\p{N} _-]/gu, '') || 'mi-mata'} historia.png`, { type: 'image/png' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  const url = URL.createObjectURL(blob);
+  sheet(`<h2>Tu historia</h2><img src="${url}" alt="" style="width:100%;border-radius:18px"><div style="height:12px"></div><a class="btn btn-dark btn-block" href="${url}" download="${esc(file.name)}">Descargar imagen</a>`);
+}
+
+// ================= Modo vacaciones =================
+function waterDatesBetween(p, from, to) {
+  if (!p.waterEvery) return [];
+  let d = nextDue(p, 'water'); const out = [];
+  if (d === null) return out;
+  while (d < from) d += p.waterEvery * DAY;
+  while (d <= to) { out.push(d); d += p.waterEvery * DAY; }
+  return out;
+}
+async function viewVacation() {
+  const pad = (n) => String(n).padStart(2, '0');
+  const iso = (t) => { const d = new Date(t); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+  const parse = (v) => { const [y, m, d] = v.split('-').map(Number); return new Date(y, m - 1, d).getTime(); };
+  const saved = (await db.setting('trip', null)) || null;
+  let from = saved ? saved.from : startOfDay() + DAY, to = saved ? saved.to : startOfDay() + 7 * DAY;
+  const build = async () => {
+    const items = [];
+    for (const p of (await plants()).filter((x) => !x.demo)) {
+      const dates = waterDatesBetween(p, from, to);
+      const sp = await speciesById(p.speciesId);
+      items.push({ p, sp, dates });
+    }
+    return items;
+  };
+  const message = (items) => {
+    const L = ['Gracias por cuidar mis matas mientras estoy de viaje. 💚', `Del ${fmtDate(from, { day: 'numeric', month: 'long' })} al ${fmtDate(to, { day: 'numeric', month: 'long' })}.`, ''];
+    for (const { p, sp, dates } of items) {
+      L.push(`🪴 ${p.name}${p.location ? ' — ' + p.location : ''}`);
+      if (dates.length) L.push(...dates.map((d) => `💧 Revisar la tierra y regar si está seca: ${fmtDate(d, { weekday: 'long', day: 'numeric' })}`));
+      else L.push('No tiene riegos programados durante estos días.');
+      if (sp?.water) L.push(`   ${sp.water.split('.')[0]}.`);
+      L.push('');
+    }
+    L.push('El abono puede esperar a que vuelva.');
+    return L.join('\n');
+  };
+  const draw = async () => {
+    const items = await build();
+    const trip = (await db.setting('trip', null)) || null;
+    let status = null;
+    if (trip && trip.id) { try { status = await (await fetch(`/api/trip?id=${trip.id}`)).json(); } catch { status = null; } }
+    render(`${backBar('#/ajustes')}
+      <h1 class="page-title">Modo vacaciones</h1><p class="page-sub">Arma un plan para quien cuide tus matas mientras no estás.</p>
+      <div class="two"><div class="field"><label for="vf">Me voy el</label><input type="date" id="vf" class="input" value="${iso(from)}"></div><div class="field"><label for="vt">Vuelvo el</label><input type="date" id="vt" class="input" value="${iso(to)}"></div></div>
+      <div class="section-title"><h2>El plan</h2></div>
+      <div class="list">${items.map(({ p, dates }) => `<div class="row"><div class="grow"><div class="title">${esc(p.name)}${p.location ? ` <span class="muted">· ${esc(p.location)}</span>` : ''}</div><div class="sub">${dates.length ? dates.map((d) => '💧 ' + cap(fmtDate(d, { weekday: 'short', day: 'numeric' }))).join(' · ') : 'Sin riegos en esos días'}</div></div></div>`).join('') || '<p class="muted">Aún no tienes matas.</p>'}</div>
+      <div class="stack" style="margin-top:16px">
+        <a class="btn btn-dark btn-block" id="wa" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(message(items))}">Enviar por WhatsApp</a>
+        <button class="btn btn-soft btn-block" data-link>${I.link} ${trip && trip.id ? 'Crear un enlace nuevo para marcar tareas' : 'Crear enlace para que marque las tareas'}</button>
+      </div>
+      <p class="hint">Con el enlace, la otra persona marca lo que hizo sin instalar nada. Vence 3 días después de que vuelvas.</p>
+      ${trip && trip.id && status && status.items ? `<div class="section-title"><h2>Lo que han marcado</h2></div><div class="list">${status.items.map((it) => `<div class="row"><span class="ico water">${status.done && status.done[it.key] ? I.check : I.water}</span><div class="grow"><div class="title">${esc(it.plant)}</div><div class="sub">${cap(fmtDate(it.date, { weekday: 'short', day: 'numeric' }))} · ${status.done && status.done[it.key] ? 'Hecho ' + relDays(status.done[it.key]) : 'Pendiente'}</div></div></div>`).join('')}</div>
+        <div class="card-note small">Enlace: <b>brote-jardin.pages.dev/cuidar.html#${esc(trip.id)}</b></div>
+        <button class="btn btn-soft btn-block" data-apply style="margin-top:10px">${I.check} Pasar los riegos hechos a mi agenda</button>` : ''}`);
+    $view.querySelector('#vf').onchange = (e) => { if (e.target.value) { from = parse(e.target.value); if (to < from) to = from; draw(); } };
+    $view.querySelector('#vt').onchange = (e) => { if (e.target.value) { to = Math.max(from, parse(e.target.value)); draw(); } };
+    $view.querySelector('[data-link]').onclick = async (ev) => {
+      ev.currentTarget.setAttribute('disabled', '');
+      const its = []; for (const { p, sp, dates } of items) for (const d of dates) its.push({ key: `${p.id}-${d}`, pid: p.id, plant: p.name, place: p.location || '', date: d, tip: (sp?.water || '').split('.')[0] });
+      try {
+        const r = await (await fetch('/api/trip', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ from, to, items: its, note: 'Gracias por cuidar mis matas 💚' }) })).json();
+        if (!r.id) throw new Error(r.error || 'No se pudo crear');
+        await db.set('trip', { id: r.id, from, to });
+        const link = `https://brote-jardin.pages.dev/cuidar.html#${r.id}`;
+        const text = `Gracias por cuidar mis matas 💚 Aquí está el plan y puedes marcar lo que hagas: ${link}`;
+        if (navigator.share) { try { await navigator.share({ text }); } catch { /* */ } } else { try { await navigator.clipboard.writeText(link); toast('Enlace copiado'); } catch { /* */ } }
+        draw();
+      } catch (e) { toast(e.message); ev.currentTarget?.removeAttribute('disabled'); }
+    };
+    const ap = $view.querySelector('[data-apply]');
+    if (ap) ap.onclick = async () => {
+      let n = 0;
+      for (const it of status.items) { const t = status.done && status.done[it.key]; if (!t) continue; const p = await db.get('plants', it.pid); if (!p) continue; const evs = await db.eventsFor(p.id); if (evs.some((e) => e.type === 'water' && Math.abs(e.date - t) < 3600e3)) continue; await logCare(p, 'water', t); n++; }
+      toast(n ? `💧 ${plural(n, 'riego anotado', 'riegos anotados')}` : 'Ya estaban anotados');
+    };
+  };
+  draw();
+}
+
+// ================= Medidor de luz =================
+const DIST = [['pegada', 'Pegada a la ventana'], ['cerca', 'A 1–2 m'], ['lejos', 'A más de 2 m'], ['sin', 'Sin ventana']];
+const SUN = [['0', 'Nada de sol directo'], ['poco', '1–2 horas'], ['mucho', '3 horas o más']];
+function lightLevel(dist, sun, cam) {
+  let l = { pegada: 2, cerca: 2, lejos: 1, sin: 0 }[dist] ?? 1;
+  if (sun === 'mucho' && (dist === 'pegada' || dist === 'cerca')) l = 3;
+  if (sun === 'poco' && dist === 'pegada') l = 3;
+  if (cam !== null && cam !== undefined) { if (cam < 35 && l > 0) l -= 1; if (cam > 200 && l < 3 && dist !== 'sin') l += 1; }
+  return Math.max(0, Math.min(3, l));
+}
+function placeAdvice(levels) {
+  const lv = levels && levels.length ? levels : [2];
+  const max = Math.max(...lv), min = Math.min(...lv);
+  if (max === 3 && min >= 2) return 'Ponla pegada a una ventana donde le dé sol directo unas horas.';
+  if (max === 3) return 'Va bien junto a una ventana luminosa; tolera algo de sol directo.';
+  if (min === 0) return 'Aguanta rincones con poca luz, lejos de la ventana. Mejor si recibe algo de claridad.';
+  if (max === 1) return 'Ponla a 2–3 m de una ventana, sin sol directo.';
+  return 'Ponla a 1–2 m de una ventana luminosa, sin sol directo en las hojas.';
+}
+async function viewLight(q = {}) {
+  const pr = await getProfile();
+  let dist = '', sun = '', cam = null, stream = null;
+  const draw = async () => {
+    const lv = dist && sun ? lightLevel(dist, sun, cam) : null;
+    let picks = [];
+    if (lv !== null) {
+      picks = (await allSpecies()).filter((s) => (s.levels || []).includes(lv) && !(hasPets(pr) && s.toxic)).sort((a, b) => (b.easy ? 1 : 0) - (a.easy ? 1 : 0)).slice(0, 6);
+    }
+    render(`${backBar('#/encuentra')}
+      <h1 class="page-title">¿Qué mata va aquí?</h1><p class="page-sub">Responde dos preguntas sobre ese rincón. Si quieres, apunta la cámara para afinar la estimación.</p>
+      <div class="field"><span class="label">¿Qué tan cerca está de una ventana?</span><div class="seg wrap">${DIST.map(([k, l]) => `<button type="button" data-d="${k}" class="${k === dist ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+      <div class="field"><span class="label">¿Cuánto sol directo le llega?</span><div class="seg wrap">${SUN.map(([k, l]) => `<button type="button" data-s="${k}" class="${k === sun ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+      <div class="cam-light"><video id="lv" playsinline muted ${stream ? '' : 'hidden'}></video>
+        <button class="btn btn-soft btn-sm" data-cam>${I.camera} ${cam === null ? 'Medir con la cámara (aproximado)' : `Medido: ${cam < 35 ? 'oscuro' : cam < 90 ? 'tenue' : cam < 170 ? 'luminoso' : 'muy luminoso'} · medir otra vez`}</button></div>
+      <p class="hint">La cámara ajusta la luz sola, así que la medición es orientativa. Las preguntas pesan más.</p>
+      ${lv !== null ? `<div class="light-result lv${lv}"><b>${LIGHT_LEVELS[lv]}</b><span>${['Casi sin luz natural.', 'Luz suave, sin sol.', 'Luz indirecta brillante.', 'Sol directo varias horas.'][lv]}</span></div>
+        ${picks.length ? `<div class="section-title"><h2>Este rincón podría ser ideal para</h2></div><div class="list">${(await Promise.all(picks.map(async (s) => `<a class="row" href="#/guia/${s.id}" style="text-decoration:none;color:inherit"><div class="thumb">${await speciesImg(s)}</div><div class="grow"><div class="title">${esc(s.name)}</div><div class="sub">${s.easy ? 'Fácil · ' : ''}${s.toxic ? 'Tóxica para mascotas' : 'Segura para mascotas'}</div></div></a>`))).join('')}</div>` : ''}` : ''}`);
+    hydrateWiki();
+    $view.querySelectorAll('[data-d]').forEach((b) => b.onclick = () => { dist = b.dataset.d; draw(); });
+    $view.querySelectorAll('[data-s]').forEach((b) => b.onclick = () => { sun = b.dataset.s; draw(); });
+    $view.querySelector('[data-cam]').onclick = async () => {
+      try {
+        stream = stream || await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+        const v = $view.querySelector('#lv'); v.hidden = false; v.srcObject = stream; await v.play();
+        await new Promise((r) => setTimeout(r, 1200));
+        const cv = document.createElement('canvas'); cv.width = 64; cv.height = 48; const x = cv.getContext('2d'); x.drawImage(v, 0, 0, 64, 48);
+        const d = x.getImageData(0, 0, 64, 48).data; let sum = 0; for (let i = 0; i < d.length; i += 4) sum += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+        cam = Math.round(sum / (d.length / 4));
+        stream.getTracks().forEach((t) => t.stop()); stream = null;
+        draw();
+      } catch { toast('No se pudo usar la cámara. Responde las preguntas.'); }
+    };
+  };
+  draw();
+}
+
+// ================= ¿Es para ti? (lista de deseos) =================
+const CUTTINGS = /^(Epipremnum|Philodendron|Monstera|Tradescantia|Syngonium|Pilea|Peperomia|Crassula|Echeveria|Sedum|Kalanchoe|Hoya|Ceropegia|Chlorophytum|Plectranthus|Coleus|Begonia|Ficus|Dracaena|Rhaphidophora|Scindapsus|Senecio|Curio|Mentha|Ocimum|Salvia|Pelargonium|Hedera|Aloe|Zamioculcas|Sansevieria|Aglaonema|Graptopetalum|Haworthiopsis|Gasteria|Portulacaria|Schlumbergera|Epiphyllum|Rosa|Hydrangea|Fuchsia|Impatiens|Lavandula|Thymus|Callisia|Oxalis|Spathiphyllum|Calathea|Goeppertia|Maranta)/;
+async function fitCard(sp) {
+  const pr = await getProfile();
+  const t = speciesTags(sp);
+  const wd = sp.waterDays || 7;
+  const rows = [];
+  const ok = (good, text) => rows.push(`<li class="${good ? 'ok' : 'warn'}">${good ? '✓' : '!'}<span>${text}</span></li>`);
+  ok(!sp.toxic, sp.toxic ? `Tóxica para mascotas${hasPets(pr) || pr.kids ? ` (tienes ${petWho(pr)})` : ''}` : 'Segura para mascotas');
+  ok(!!sp.easy || pr.exp === 'experta', sp.easy ? 'Fácil de cuidar' : pr.exp === 'principiante' ? 'Pide algo de experiencia; quizá más adelante' : 'Dificultad media');
+  ok(t.small || sp.style !== 'De piso', t.small ? 'Ocupa poco espacio al crecer' : sp.style === 'Colgante' ? 'Colgante: necesita repisa o gancho' : 'Crece grande: necesita espacio en el piso');
+  const time = wd >= 10 ? 'Poco tiempo: riego cada 10 días o más' : wd >= 5 ? `Tiempo medio: riego cada ${wd} días` : `Más dedicación: riego cada ${wd} días`;
+  ok(!(pr.time === 'poco' && wd < 5), time);
+  ok(CUTTINGS.test(sp.latin || ''), CUTTINGS.test(sp.latin || '') ? 'Se reproduce fácil por esquejes o hijuelos' : 'No se reproduce fácil en casa');
+  const fits = rows.filter((r) => r.includes('class="ok"')).length;
+  return `<div class="fit"><div class="fit-head"><b>¿Es para ti?</b><span>${fits >= 4 ? 'Muy compatible con tu hogar' : fits >= 3 ? 'Compatible con algunos cuidados' : 'Piénsalo bien'}</span></div><ul>${rows.join('')}</ul>
+    <p class="small" style="margin:8px 0 0"><b>Dónde ponerla:</b> ${placeAdvice(sp.levels)}</p>
+    ${pr.time || pr.exp || hasPets(pr) ? '' : '<button class="link-btn" data-home>Cuéntale a Brote de tu hogar para afinar esto</button>'}</div>`;
+}
+
+// ---------------- Ciudad y clima ----------------
+function citySheet(done) {
+  sheet(`<h2>¿En qué ciudad están tus matas?</h2><p class="lead">Con el clima de tu ciudad, Brote te avisa si llovió, si está nublado o si hace calor. Es gratis y no pide tu ubicación.</p>
+    <div class="search" style="margin:0">${I.search}<input id="cq" class="input" placeholder="Ej: Bogotá, Medellín, Cali…" autocomplete="off"></div>
+    <div class="list" id="cres" style="margin-top:10px"></div>`, (el, close) => {
+    const q = el.querySelector('#cq'); const res = el.querySelector('#cres');
+    let t = null;
+    q.oninput = () => {
+      clearTimeout(t);
+      const v = q.value.trim(); if (v.length < 2) { res.innerHTML = ''; return; }
+      t = setTimeout(async () => {
+        res.innerHTML = '<p class="small muted">Buscando…</p>';
+        try {
+          const list = await searchCity(v);
+          res.innerHTML = list.length ? list.map((c, i) => `<button class="row" data-i="${i}" style="width:100%;text-align:left;border:0;background:var(--surface);cursor:pointer"><span class="ico">📍</span><div class="grow"><div class="title">${esc(c.name)}</div><div class="sub">${esc([c.admin, c.country].filter(Boolean).join(', '))}</div></div></button>`).join('') : '<p class="small muted">No encontré esa ciudad.</p>';
+          res.querySelectorAll('[data-i]').forEach((b) => b.onclick = async () => {
+            const c = list[Number(b.dataset.i)];
+            await db.set('city', c);
+            close(); toast(`📍 ${c.name}`);
+            await loadWeather(c, true);
+            done && done();
+          });
+        } catch { res.innerHTML = '<p class="small muted">Sin conexión. Inténtalo más tarde.</p>'; }
+      }, 350);
+    };
+    setTimeout(() => q.focus(), 200);
+  });
+}
+
 // ---------------- Ajustes ----------------
 async function viewSettings() {
+  const city = await db.setting('city', null);
+  const prof = await db.setting('profile', null);
+  const rem = await getRem();
   const us = usage('scan');
   const n = (await plants()).length;
   let storageTxt = '';
@@ -1594,10 +2214,31 @@ async function viewSettings() {
 
   render(`${backBar('#/')}
     <h1 class="page-title">Ajustes</h1>
-    <p class="page-sub">Brote es gratis y sin suscripción. Tus matas, fotos e historial viven solo en este celular.</p>
+    <p class="page-sub">Brote es gratis y sin suscripción, para siempre.</p>
 
     <div class="section-title" id="nube"><h2 style="font-size:20px">Tu jardín en la nube</h2></div>
     <div class="card-note" id="cloud-box"><p class="small muted" style="margin:0">Cargando…</p></div>
+
+    <div class="section-title"><h2 style="font-size:20px">Tu ciudad</h2></div>
+    <button class="set-row" data-city><span>📍</span><span><b>${city ? esc(city.name) : 'Elegir ciudad'}</b>${city ? 'El riego y los consejos se ajustan con su clima' : 'Para ajustar el riego con el clima de cada día'}</span><em>${city ? 'Cambiar' : 'Elegir'}</em></button>
+
+    <div class="section-title"><h2 style="font-size:20px">Tu hogar</h2></div>
+    <button class="set-row" data-home><span>🏡</span><span><b>${prof ? [prof.dogs && 'Perros', prof.cats && 'Gatos', prof.kids && 'Niños'].filter(Boolean).join(', ') || 'Sin mascotas ni niños' : 'Cuéntale a Brote de tu hogar'}</b>${prof ? [prof.time && ({ poco: 'Poco tiempo', medio: 'Algo de tiempo', mucho: 'Bastante tiempo' })[prof.time], prof.exp && ({ principiante: 'Estoy empezando', algo: 'Algo de experiencia', experta: 'Mucha experiencia' })[prof.exp]].filter(Boolean).join(' · ') || 'Toca para completar' : 'Mascotas, niños, tiempo y experiencia'}</span><em>Editar</em></button>
+
+    <div class="section-title" id="recordatorios"><h2 style="font-size:20px">Recordatorios</h2></div>
+    <div class="toggle"><span>Aviso al abrir la app<br><span class="hint">Lo que toca hoy, una vez al día.</span></span><button class="switch ${rem.open ? 'on' : ''}" data-rem="open" aria-label="Aviso al abrir la app"></button></div>
+    <div class="toggle"><span>💧 Riego</span><button class="switch ${rem.water ? 'on' : ''}" data-rem="water" aria-label="Avisos de riego"></button></div>
+    <div class="toggle"><span>🌱 Abono</span><button class="switch ${rem.feed ? 'on' : ''}" data-rem="feed" aria-label="Avisos de abono"></button></div>
+    <div class="toggle"><span>🩺 Plan de recuperación</span><button class="switch ${rem.sos ? 'on' : ''}" data-rem="sos" aria-label="Avisos del plan de recuperación"></button></div>
+    <div class="toggle"><span>🌦️ Consejos del clima</span><button class="switch ${rem.weather ? 'on' : ''}" data-rem="weather" aria-label="Consejos del clima"></button></div>
+    <div class="card-note small" style="margin-top:10px">
+      <p style="margin:0 0 10px"><b>¿Quieres avisos aunque no abras Brote?</b> Agrégalos al calendario de tu celular: te suena a la hora que elijas. Es gratis.</p>
+      <div class="field" style="margin:0 0 10px"><label for="rh">¿A qué hora te aviso?</label><input type="time" id="rh" class="input" value="${rem.hour}"></div>
+      <button class="btn btn-dark btn-block" data-ics>${I.cal} Agregar al calendario</button>
+      <p class="hint" style="margin:8px 0 0">Si cambias los riegos o agregas matas, vuelve a agregarlos.</p></div>
+
+    <div class="section-title"><h2 style="font-size:20px">Modo vacaciones</h2></div>
+    <a class="set-row" href="#/vacaciones"><span>✈️</span><span><b>¿Te vas de viaje?</b>Arma un plan para quien cuide tus matas</span><em>Abrir</em></a>
 
     <div class="section-title"><h2 style="font-size:20px">Escáner con IA</h2></div>
     <div class="card-note small">✅ Activo y gratis, sin claves ni suscripción.<br>Hasta 100 escaneos y 100 preguntas al asistente por día.${us ? `<br><span class="muted">Hoy llevas ${us.used} de ${us.limit} escaneos.</span>` : ''}</div>
@@ -1615,10 +2256,23 @@ async function viewSettings() {
     <div class="card-note small">${isStandalone() ? '✅ Ya estás usando Brote como app.' : `<b>iPhone:</b> abre este link en Safari, toca <b>Compartir</b> y luego <b>Agregar a inicio</b>.<br><b>Android:</b> en Chrome, toca el menú ⋮ y luego <b>Instalar app</b>.`}
       <p class="hint" style="margin:8px 0 0">Usa siempre la app instalada: los datos de la app y los del navegador se guardan por separado.</p></div>
 
+    <div class="section-title"><h2 style="font-size:20px">Tu privacidad</h2></div>
+    <div class="card-note small privacy">
+      <p><b>📱 En tu celular:</b> tus matas, fotos, historial y conversaciones se guardan en este celular. Si borras la app sin copia, se pierden.</p>
+      <p><b>☁️ En la nube (solo si la activas):</b> se guarda una copia privada para no perderla y verla en otro celular. Nadie más puede verla.</p>
+      <p><b>🔍 Al escanear o preguntar:</b> la foto y la pregunta viajan a Pl@ntNet y Google Gemini solo para identificar y diagnosticar. Brote no las usa para nada más ni las vende.</p>
+      <p><b>🌦️ Clima:</b> Brote consulta el clima de la ciudad que elijas; no usa tu ubicación.</p>
+      <p style="margin:0"><a href="privacidad.html" target="_blank" rel="noopener">Leer la política de privacidad completa</a></p></div>
+
     <div class="section-title"><h2 style="font-size:20px">Zona delicada</h2></div>
     <button class="btn btn-danger btn-block" data-wipe>${I.trash} Borrar todos mis datos</button>
     <p class="legal">Brote · hecho con 🌱 · Las fotos solo salen del celular en el momento de analizarlas.</p>`);
   wireBack();
+  $view.querySelector('[data-city]').onclick = () => citySheet(() => viewSettings());
+  $view.querySelector('[data-home]').onclick = () => homeSheet(() => viewSettings());
+  $view.querySelectorAll('[data-rem]').forEach((b) => b.onclick = async () => { const r = await getRem(); r[b.dataset.rem] = b.classList.toggle('on'); await db.set('reminders', r); });
+  $view.querySelector('#rh').onchange = async (e) => { const r = await getRem(); r.hour = e.target.value || '08:00'; await db.set('reminders', r); };
+  $view.querySelector('[data-ics]').onclick = exportCalendar;
   const cm = $view.querySelector('[data-cammode]');
   if (cm) cm.onclick = async () => { const on = cm.classList.toggle('on'); await db.set('camMode', on ? 'system' : 'live'); toast(on ? 'Usarás la cámara del iPhone' : 'Usarás la cámara dentro de Brote'); };
   $view.querySelector('[data-export]').onclick = async (e) => {
@@ -1766,6 +2420,10 @@ window.addEventListener('hashchange', router);
     }
     await db.set('migAutoRiego', true);
   }
+  state.prevOpen = await db.setting('lastOpen', null) || Date.now();
+  db.set('lastOpen', Date.now());
+  const city0 = await db.setting('city', null);
+  if (city0) loadWeather(city0).then((w) => { if (w && /^#\/?$/.test(location.hash || '#/') && !document.querySelector('.sheet')) router(); updateBadge(); });
   await router();
   updateBadge();
   setTimeout(openingAlert, 500);

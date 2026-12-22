@@ -5,7 +5,7 @@ const DB_VERSION = 2;
 const STORES = ['plants', 'species', 'events', 'photos', 'settings', 'tombstones'];
 // Lo que viaja a la nube. De los ajustes solo algunos.
 export const SYNC_STORES = ['plants', 'species', 'events', 'settings', 'photos'];
-export const SYNC_SETTINGS = ['favorites'];
+export const SYNC_SETTINGS = ['favorites', 'profile', 'city', 'reminders', 'achSeen', 'trip'];
 const listeners = new Set();
 export function onLocalChange(fn) { listeners.add(fn); }
 const changed = () => listeners.forEach((fn) => { try { fn(); } catch (e) { /* */ } });
