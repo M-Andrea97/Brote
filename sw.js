@@ -1,10 +1,10 @@
 // Brote funciona sin conexión: guarda la app en el celular.
-const CACHE = 'brote-v11';
+const CACHE = 'brote-v12';
 const ASSETS = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/db.js', 'js/ai.js', 'js/art.js', 'js/catalog.js',
   'fonts/fraunces.woff2', 'fonts/inter.woff2',
-  'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png', 'icons/favicon.png', 'apple-touch-icon.png',
+  'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png', 'icons/favicon.png', 'apple-touch-icon.png', 'icons/brote-touch-180.png',
 ];
 
 self.addEventListener('install', (e) => {
