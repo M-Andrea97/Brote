@@ -363,7 +363,7 @@ async function router() {
   const tab = path.startsWith('/agenda') ? 'agenda' : path.startsWith('/escanear') ? 'escanear' : (path.startsWith('/guia') || path.startsWith('/encuentra')) ? 'guias' : (path === '/' || path.startsWith('/mata') || path.startsWith('/nueva') || path.startsWith('/editar') || path.startsWith('/comparar')) ? 'jardin' : '';
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('on', t.dataset.tab === tab));
   const fab = document.getElementById('fab');
-  if (fab) fab.hidden = /^\/(asistente|nueva|editar|escanear)/.test(path);
+  if (fab) fab.hidden = /^\/(asistente|nueva|editar|escanear|ajustes)/.test(path);
   for (const [re, fn] of routes) {
     const m = path.match(re);
     if (m) {
@@ -623,7 +623,8 @@ async function viewForm(id, q = {}) {
   };
   const drawTA = () => {
     const q = normT(spq.value.trim());
-    const items = q ? species.filter((x) => normT(x.name).includes(q) || normT(x.latin).includes(q)).slice(0, 8) : species.slice(0, 0);
+    const rank = (x) => { const n = normT(x.name), l = normT(x.latin); return n.startsWith(q) ? 0 : n.split(/[\s(]+/).some((w) => w.startsWith(q)) ? 1 : l.startsWith(q) ? 2 : 3; };
+    const items = q ? species.filter((x) => normT(x.name).includes(q) || normT(x.latin).includes(q)).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)).slice(0, 8) : [];
     spl.innerHTML = items.map((x) => `<button type="button" data-id="${x.id}">${esc(x.name)} <i>${esc(x.latin)}</i></button>`).join('')
       + (q ? `<button type="button" data-new class="ta-new">${I.plus} Otra especie: “${esc(spq.value.trim())}”</button>` : '')
       + `<button type="button" data-none class="ta-none">No sé / la escaneo después</button>`;
