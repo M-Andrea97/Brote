@@ -49,7 +49,9 @@ async function plantnet(env, images) {
 }
 
 // ---------- Gemini ----------
+let modelCache = null;
 async function geminiModels(env) {
+  if (modelCache && Date.now() - modelCache.t < 3600_000) return modelCache.list;
   try {
     const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { headers: { 'x-goog-api-key': env.GEMINI_KEY } });
     if (!res.ok) return GEMINI_FALLBACK;
@@ -61,7 +63,9 @@ async function geminiModels(env) {
     const ver = (n) => parseFloat(n.match(/gemini-([\d.]+)/)[1]);
     const score = (n) => ver(n) * 10 - (n.includes('lite') ? 3 : 0) - (n.includes('preview') ? 2 : 0);
     list.sort((a, b) => score(b) - score(a));
-    return [...new Set([...list.slice(0, 3), ...GEMINI_FALLBACK])];
+    const out = [...new Set([...list.slice(0, 3), ...GEMINI_FALLBACK])];
+    modelCache = { t: Date.now(), list: out };
+    return out;
   } catch (e) {
     return GEMINI_FALLBACK;
   }
@@ -83,7 +87,11 @@ async function gemini(env, system, messages, wantJSON) {
     if (!res.ok) continue; // 404 modelo, 429 cupo, etc. → siguiente
     const data = await res.json();
     const text = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
-    if (text) return { text, model };
+    if (text) {
+      // El que funcionó va primero la próxima vez.
+      if (modelCache) modelCache.list = [model, ...modelCache.list.filter((m) => m !== model)];
+      return { text, model };
+    }
   }
   return null;
 }

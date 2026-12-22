@@ -104,7 +104,12 @@ Si la foto no muestra una planta, responde {"isPlant": false, "summary": "qué s
   if (r.isPlant !== false && pn.length && pn[0].score >= 0.2) {
     const top = pn[0];
     const same = (r.latin || '').toLowerCase().trim() === top.latin.toLowerCase();
-    if (!same) { r.latin = top.latin; r.commonName = top.commonNames[0] || top.latin; }
+    const sameGenus = (r.latin || '').toLowerCase().split(' ')[0] === top.latin.toLowerCase().split(' ')[0];
+    if (!same) {
+      // El nombre común de Gemini (pensado para Colombia) suele ser mejor que el de Pl@ntNet si es el mismo género.
+      if (!(sameGenus && r.commonName)) r.commonName = top.commonNames[0] || top.latin;
+      r.latin = top.latin;
+    }
     r.confidence = top.score >= 0.6 ? 'alta' : top.score >= 0.3 ? 'media' : 'baja';
     r.idSource = 'Pl@ntNet';
     r.idScore = Math.round(top.score * 100);
