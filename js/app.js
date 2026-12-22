@@ -788,8 +788,9 @@ async function shareCard(p, sp, events, headline) {
   g.fillStyle = '#1A4D3B'; g.textBaseline = 'alphabetic';
   g.font = '700 40px Nunito, system-ui, sans-serif';
   g.fillText(headline || 'Mi mata en Brote', 90, 1010);
-  g.font = '800 84px Nunito, system-ui, sans-serif';
-  let name = p.name; while (g.measureText(name).width > W - 420 && name.length > 4) name = name.slice(0, -2) + '…';
+  let fs = 84; g.font = `800 ${fs}px Nunito, system-ui, sans-serif`;
+  while (g.measureText(p.name).width > W - 180 && fs > 54) { fs -= 4; g.font = `800 ${fs}px Nunito, system-ui, sans-serif`; }
+  let name = p.name; while (g.measureText(name).width > W - 180 && name.length > 4) name = name.slice(0, -2) + '…';
   g.fillText(name, 90, 1105);
   g.font = 'italic 500 38px Nunito, system-ui, sans-serif'; g.fillStyle = '#3F6B5A';
   g.fillText(sp ? `${sp.name}${sp.latin ? ' · ' + sp.latin : ''}`.slice(0, 48) : '', 90, 1165);
