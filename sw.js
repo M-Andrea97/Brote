@@ -1,5 +1,5 @@
 // Brote funciona sin conexión: guarda la app en el celular.
-const CACHE = 'brote-v9';
+const CACHE = 'brote-v10';
 const ASSETS = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/db.js', 'js/ai.js', 'js/art.js', 'js/catalog.js',
@@ -20,7 +20,7 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || url.origin !== location.origin) return; // Gemini va directo a internet
   // Primero la red (para recibir mejoras), si no hay conexión, la copia guardada.
   e.respondWith(
-    fetch(e.request).then((res) => {
+    fetch(e.request, { cache: 'no-cache' }).then((res) => {
       const copy = res.clone();
       caches.open(CACHE).then((c) => c.put(e.request, copy));
       return res;
