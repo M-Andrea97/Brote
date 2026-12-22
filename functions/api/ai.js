@@ -39,7 +39,7 @@ async function plantnet(env, images) {
   });
   const url = `https://my-api.plantnet.org/v2/identify/all?api-key=${encodeURIComponent(env.PLANTNET_KEY)}&lang=es&nb-results=4&include-related-images=false`;
   try {
-    const res = await fetch(url, { method: 'POST', body: form });
+    const res = await fetch(url, { method: 'POST', body: form, signal: AbortSignal.timeout(12000) });
     if (res.status === 404) return { results: [], notFound: true };
     if (!res.ok) return null;
     const data = await res.json();
@@ -62,7 +62,7 @@ let modelCache = null;
 async function geminiModels(env) {
   if (modelCache && Date.now() - modelCache.t < 3600_000) return modelCache.list;
   try {
-    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { headers: { 'x-goog-api-key': env.GEMINI_KEY } });
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { headers: { 'x-goog-api-key': env.GEMINI_KEY }, signal: AbortSignal.timeout(4000) });
     if (!res.ok) return GEMINI_FALLBACK;
     const data = await res.json();
     const list = (data.models || [])
@@ -89,19 +89,23 @@ async function gemini(env, system, messages, wantJSON, log = [], level = 'low') 
   });
   const body = { contents, generationConfig: { temperature: 0.3, ...(wantJSON ? { responseMimeType: 'application/json' } : {}) } };
   if (system) body.systemInstruction = { parts: [{ text: system }] };
+  const started = Date.now();
   for (const model of await geminiModels(env)) {
+    if (Date.now() - started > 40000) break;
     // Razonamiento corto: responde mucho más rápido sin perder calidad en este tipo de tarea.
     const think = /gemini-2\./.test(model) ? { thinkingConfig: { thinkingBudget: level === 'minimal' ? 0 : 1024 } } : { thinkingConfig: { thinkingLevel: level } };
     const call = (extra) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_KEY },
       body: JSON.stringify({ ...body, generationConfig: { ...body.generationConfig, maxOutputTokens: 2048, ...extra } }),
-    });
+      signal: AbortSignal.timeout(30000),
+    }).catch((e) => ({ ok: false, status: e.name === 'TimeoutError' ? 504 : 599 }));
     let t0 = Date.now();
     let res = await call(think);
     log.push(`${model}:${res.status}:${Date.now() - t0}`);
     if (res.status === 400) { t0 = Date.now(); res = await call({}); log.push(`${model}-sin:${res.status}:${Date.now() - t0}`); }
     if (!res.ok) continue; // 404 modelo, 429 cupo, etc. → siguiente
-    const data = await res.json();
+    let data = {};
+    try { data = await res.json(); } catch (e) { continue; }
     const text = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
     if (text) {
       // El que funcionó va primero la próxima vez.
