@@ -192,7 +192,7 @@ export async function onRequestPost({ request, env }) {
 
   const wantJSON = !!body.json;
   const log = [];
-  const level = ['minimal', 'low', 'medium'].includes(body.think) ? body.think : (kind === 'scan' ? 'low' : 'minimal');
+  const level = ['minimal', 'low', 'medium'].includes(body.think) ? body.think : 'low';
   let out = env.GEMINI_KEY ? await gemini(env, system, messages, wantJSON, log, level) : null;
   if (!out) out = await cloudflare(env, system, messages, kind === 'scan' ? 1600 : 900);
   if (out?.quota) return json({ error: 'Brote ya usó todo su cupo gratuito de hoy. Vuelve a intentar mañana.' }, 429);
