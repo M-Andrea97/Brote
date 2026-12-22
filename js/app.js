@@ -956,11 +956,13 @@ async function viewScan(q = {}) {
       ${list.map((p) => `<button type="button" data-v="${p.id}" class="${s.plantId === p.id ? 'on' : ''}">${esc(p.name)}</button>`).join('')}</div>
       <span class="hint">Si eliges una, Brote la compara con sus revisiones anteriores y la guarda en su historial.</span></div>` : '';
   const live = !s.photoId;
+  // En iPhone se usa la cámara del sistema: abre al instante y nunca pide permiso.
+  const sysCam = isIOS() && (await db.setting('camMode', 'system')) === 'system';
 
   render(`<h1 class="page-title" style="margin-top:14px">Escanear mata</h1>
     <p class="page-sub">${live ? 'Apunta a la mata completa y toca el botón para capturar.' : '¿Quieres sumar una foto de cerca antes de analizar?'}</p>
     <div class="scan-stage" id="stage">
-      ${live ? `<video id="cam" playsinline muted autoplay></video><div class="scan-empty" id="cam-msg">${I.camera}<p>Abriendo la cámara…</p></div>` : `<img src="${await photoURL(s.photoId, true)}" alt="">`}
+      ${live ? (sysCam ? `<div class="scan-empty" id="cam-msg">${I.camera}<p>Toca el botón para abrir la cámara y tomarle la foto a tu mata.</p></div>` : `<video id="cam" playsinline muted autoplay></video><div class="scan-empty" id="cam-msg">${I.camera}<p>Abriendo la cámara…</p></div>`) : `<img src="${await photoURL(s.photoId, true)}" alt="">`}
       <div class="scan-frame"><i></i><i></i><i></i><i></i></div>
       ${live ? `<div class="cam-bar"><button class="cam-side" data-gal aria-label="Elegir de la galería">${I.image}</button><button class="shutter" data-shot aria-label="Capturar foto"></button><span class="cam-side ghost"></span></div>` : ''}
     </div>
@@ -989,7 +991,10 @@ async function viewScan(q = {}) {
     $view.querySelectorAll('#s-plant button').forEach((x) => x.classList.toggle('on', x === b));
   });
 
-  if (live) {
+  if (live && sysCam) {
+    $view.querySelector('[data-shot]').onclick = () => take(cam);
+    $view.querySelector('#stage').onclick = (e) => { if (!e.target.closest('button')) take(cam); };
+  } else if (live) {
     const video = $view.querySelector('#cam');
     const msg = $view.querySelector('#cam-msg');
     const shot = $view.querySelector('[data-shot]');
@@ -1414,6 +1419,9 @@ async function viewSettings() {
     <div class="section-title"><h2 style="font-size:20px">Escáner con IA</h2></div>
     <div class="card-note small">✅ Activo y gratis, sin claves ni suscripción.<br>Hasta 100 escaneos y 100 preguntas al asistente por día.${us ? `<br><span class="muted">Hoy llevas ${us.used} de ${us.limit} escaneos.</span>` : ''}</div>
 
+    ${isIOS() ? `<div class="section-title"><h2 style="font-size:20px">Cámara</h2></div>
+    <div class="toggle"><span>Usar la cámara del iPhone<br><span class="hint">Nunca pide permiso. Si la apagas, ves la cámara dentro del recuadro, pero el iPhone pide permiso cada vez que abres Brote.</span></span><button class="switch ${(await db.setting('camMode', 'system')) === 'system' ? 'on' : ''}" data-cammode aria-label="Usar la cámara del iPhone"></button></div>` : ''}
+
     <div class="section-title"><h2 style="font-size:20px">Copia de seguridad</h2></div>
     <div class="card-note"><p class="small" style="margin:0 0 12px">Guarda un archivo con tus ${plural(n, 'mata', 'matas')}, fotos e historial. Sirve para pasarlas a otro celular o por si borras la app.</p>
       <div class="btn-row"><button class="btn btn-dark btn-sm" data-export>${I.download} Exportar</button><button class="btn btn-soft btn-sm" data-import>${I.upload} Importar</button></div>
@@ -1428,6 +1436,8 @@ async function viewSettings() {
     <button class="btn btn-danger btn-block" data-wipe>${I.trash} Borrar todos mis datos</button>
     <p class="legal">Brote · hecho con 🌱 · Las fotos solo salen del celular en el momento de analizarlas.</p>`);
   wireBack();
+  const cm = $view.querySelector('[data-cammode]');
+  if (cm) cm.onclick = async () => { const on = cm.classList.toggle('on'); await db.set('camMode', on ? 'system' : 'live'); toast(on ? 'Usarás la cámara del iPhone' : 'Usarás la cámara dentro de Brote'); };
   $view.querySelector('[data-export]').onclick = async (e) => {
     const btn = e.currentTarget; btn.setAttribute('disabled', '');
     try {
