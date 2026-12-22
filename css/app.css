@@ -441,3 +441,20 @@ select.input { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://ww
 @keyframes pinbob { 50% { margin-top: -5px; } }
 .fnum { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: #1A4D3B; color: #fff; font-size: 13px; margin-right: 8px; vertical-align: 2px; border: 2px solid #FFC857; }
 .mk-pin.inside { transform: translate(-50%, 0); }
+
+/* El título del inicio y el globito de la regadera no se tocan */
+.hero h1, .hero-lead, .hero-tasks, .hero-sick { max-width: calc(100% - 150px); }
+.hero-mascot { width: 140px; max-width: 140px; right: 8px; }
+.hero-mascot .bubble { max-width: 136px; font-size: 12px; padding: 7px 10px; }
+.hero-mascot .mascot { width: 104px; }
+@media (max-width: 360px) { .hero h1 { font-size: 26px; } }
+
+/* Botón flotante compacto: solo la regadera, para no tapar las tarjetas */
+.fab { padding: 5px; gap: 0; bottom: calc(96px + var(--safe-b)); }
+.fab span { display: none; }
+.fab svg { width: 46px; height: 46px; }
+.view { padding-bottom: calc(160px + var(--safe-b)); }
+
+.chat-head { display: flex; gap: 12px; align-items: center; margin: 4px 0 12px; }
+.ch-ph { width: 62px; height: 62px; border-radius: 18px; overflow: hidden; flex: none; background: var(--mint); }
+.ch-ph img, .ch-ph svg { width: 100%; height: 100%; object-fit: cover; display: block; }

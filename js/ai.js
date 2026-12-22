@@ -151,11 +151,18 @@ Si la foto no muestra una planta, responde {"isPlant": false, "summary": "qué s
   return r;
 }
 
-export async function askAssistant(history, question, imageB64, gardenContext) {
-  const system = `${EXPERT}
+export async function askAssistant(history, question, imageB64, context, focus) {
+  const system = focus
+    ? `${EXPERT}
+Esta conversación es SOLO sobre una mata de la persona: "${focus}". Habla únicamente de ella. Si te preguntan por otra mata, responde en una frase que para esa mata abra "Pregúntale a Brote" desde la ficha de esa mata o el asistente general del inicio.
+Usa su historial y sus diagnósticos anteriores como tu memoria: compara, recuerda lo que ya se dijo y di si va mejorando.
+Responde breve (máximo 8 frases o una lista corta), con pasos concretos. Usa negritas con **asteriscos** solo para lo clave.
+Ficha e historial de ${focus}:
+${context}`
+    : `${EXPERT}
 Responde breve (máximo 8 frases o una lista corta), con pasos concretos. Usa negritas con **asteriscos** solo para lo clave.
 Jardín de la persona:
-${gardenContext || 'Aún no tiene matas registradas.'}`;
+${context || 'Aún no tiene matas registradas.'}`;
   const msgs = history.slice(-12).map((m) => ({ role: m.role === 'me' ? 'user' : 'assistant', text: m.text }));
   msgs.push({ role: 'user', text: question, ...(imageB64 ? { image: imageB64 } : {}) });
   return ask(imageB64 ? 'scan' : 'chat', msgs, { system });

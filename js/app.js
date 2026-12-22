@@ -363,7 +363,12 @@ async function router() {
   const tab = path.startsWith('/agenda') ? 'agenda' : path.startsWith('/escanear') ? 'escanear' : (path.startsWith('/guia') || path.startsWith('/encuentra')) ? 'guias' : (path === '/' || path.startsWith('/mata') || path.startsWith('/nueva') || path.startsWith('/editar') || path.startsWith('/comparar')) ? 'jardin' : '';
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('on', t.dataset.tab === tab));
   const fab = document.getElementById('fab');
-  if (fab) fab.hidden = /^\/(asistente|nueva|editar|escanear|ajustes)/.test(path);
+  if (fab) {
+    fab.hidden = /^\/(asistente|nueva|editar|escanear|ajustes|comparar)/.test(path);
+    const pm = path.match(/^\/mata\/([^/?]+)/);
+    fab.setAttribute('href', pm ? `#/asistente?plant=${pm[1]}` : '#/asistente');
+    fab.setAttribute('aria-label', pm ? 'Pregúntale a Brote sobre esta mata' : 'Pregúntale al asistente de Brote');
+  }
   for (const [re, fn] of routes) {
     const m = path.match(re);
     if (m) {
@@ -882,7 +887,7 @@ async function viewPlant(q, id) {
       <button class="btn btn-soft btn-block" data-a="turn">${I.turn} Giré la maceta</button>
       <button class="btn btn-soft btn-block" data-a="past">${I.water} Anotar un riego de otro día</button>
       ${photos.length >= 2 ? `<a class="btn btn-soft btn-block" href="#/comparar/${id}">${I.compare} Comparar antes y después</a>` : ''}
-      <a class="btn btn-soft btn-block" href="#/asistente?plant=${id}">${I.chat} Preguntar al asistente</a>
+      <a class="btn btn-soft btn-block" href="#/asistente?plant=${id}">${I.chat} Pregúntale a Brote sobre ${esc(p.name)}</a>
     </div>`, (el, close) => {
       el.querySelectorAll('a').forEach((a) => a.addEventListener('click', close));
       el.querySelector('[data-a="note"]').onclick = () => { close(); noteSheet(p); };
@@ -1493,18 +1498,43 @@ async function gardenContext() {
   return lines.join('\n');
 }
 
+async function plantContext(p) {
+  const sp = await speciesById(p.speciesId);
+  const ev = await db.eventsFor(p.id);
+  const L = [];
+  L.push(`Nombre: ${p.name}. Especie: ${sp ? `${sp.name} (${sp.latin || 'sin nombre científico'})` : 'sin definir'}. Ubicación: ${p.location || 'sin dato'}. Luz: ${LIGHT_LEVELS[p.light] || 'sin dato'}.`);
+  L.push(`En el jardín desde ${fmtDate(p.created, { day: 'numeric', month: 'long', year: 'numeric' })}. Riego cada ${p.waterEvery} días (último: ${p.lastWatered ? relDays(p.lastWatered) : 'sin registro'}). Abono ${p.feedEvery ? `cada ${p.feedEvery} días (último: ${p.lastFed ? relDays(p.lastFed) : 'sin registro'})` : 'sin aviso'}.`);
+  if (sp) L.push(`Guía de la especie: luz ${sp.light || '?'}; riego ${sp.water || '?'}; humedad ${sp.humidity || '?'}; sustrato ${sp.soil || '?'}; ${sp.toxic ? 'tóxica para mascotas' : 'no tóxica'}.`);
+  if (p.notes) L.push(`Notas de la persona: ${p.notes}`);
+  const scans = ev.filter((e) => e.type === 'scan').slice(0, 6);
+  if (scans.length) {
+    L.push('Diagnósticos (del más reciente al más antiguo):');
+    for (const e of scans) {
+      const d = e.data || {};
+      L.push(`- ${fmtDate(e.date, { day: 'numeric', month: 'short', year: 'numeric' })}: ${d.status || ''}. ${d.summary || ''}${d.findings?.length ? ' Hallazgos: ' + d.findings.map((f) => `${f.issue} (qué hacer: ${f.action || '—'})`).join('; ') + '.' : ''}${d.nextSteps?.length ? ' Pasos: ' + d.nextSteps.join('; ') + '.' : ''}`);
+    }
+  } else L.push('Aún no tiene diagnósticos con el escáner.');
+  const other = ev.filter((e) => ['water', 'feed', 'turn', 'leaf', 'note', 'photo'].includes(e.type)).slice(0, 12);
+  if (other.length) L.push('Historial reciente: ' + other.map((e) => `${(EVENT[e.type] || {}).label || e.type} ${relDays(e.date)}${e.note ? ` (“${e.note}”)` : ''}`).join('; ') + '.');
+  return L.join('\n');
+}
+
 async function viewAssistant(q = {}) {
-  const chat = await db.setting('chat', []);
   const plant = q.plant ? await db.get('plants', q.plant) : null;
+  // Cada mata tiene su propia conversación (guardada con la mata); el asistente general tiene otra.
+  const loadChat = async () => plant ? ((await db.get('plants', plant.id))?.chat || []) : await db.setting('chat', []);
+  const saveChat = async (h) => { if (plant) { const pl = await db.get('plants', plant.id); pl.chat = h.slice(-40); await db.put('plants', pl); } else await db.set('chat', h.slice(-40)); };
+  const chat = await loadChat();
   const suggestions = plant
     ? [`¿Cómo está ${plant.name} según su historial?`, `¿Cuándo debería trasplantar a ${plant.name}?`, `¿Cómo hago esquejes de ${plant.name}?`]
     : ['¿Por qué se ponen amarillas las hojas?', '¿Cada cuánto riego en Bogotá?', '¿Cómo saco la cochinilla de forma casera?', '¿Qué abono casero sirve?'];
 
-  render(`<div class="topbar"><a class="back" href="#/" data-back>${I.back} Volver</a>${chat.length ? '<button class="btn btn-sm btn-ghost" data-clear>Borrar chat</button>' : ''}</div>
-    <h1 class="page-title">Asistente de Brote</h1>
-    <p class="page-sub">Tu experto en matas. Conoce tu jardín y su historial.</p>
+  const thumb = plant ? (plant.photoId ? `<img src="${await photoURL(plant.photoId)}" alt="">` : plantArt((await speciesById(plant.speciesId))?.style, hashCode(plant.id))) : '';
+  render(`<div class="topbar"><a class="back" href="${plant ? `#/mata/${plant.id}` : '#/'}">${I.back} ${plant ? esc(plant.name) : 'Volver'}</a>${chat.length ? '<button class="btn btn-sm btn-ghost" data-clear>Borrar chat</button>' : ''}</div>
+    ${plant ? `<div class="chat-head"><div class="ch-ph">${thumb}</div><div><h1 class="page-title" style="margin:0">Pregúntale a Brote</h1><p class="page-sub" style="margin:2px 0 0">Solo sobre <b>${esc(plant.name)}</b>. Recuerda sus diagnósticos e historial.</p></div></div>`
+      : `<h1 class="page-title">Asistente de Brote</h1><p class="page-sub">Tu experto en matas. Conoce todo tu jardín. Para hablar de una sola mata, ábrelo desde su ficha.</p>`}
     <div class="chat" id="chat">
-      ${chat.length ? '' : `<div class="msg bot">¡Hola! Pregúntame lo que quieras sobre tus matas. También puedes mandarme una foto. 🌿</div>`}
+      ${chat.length ? '' : `<div class="msg bot">${plant ? `¡Hola! Hablemos de <b>${esc(plant.name)}</b>. Conozco su historial y sus diagnósticos. Pregúntame lo que quieras o mándame una foto. 🌿` : '¡Hola! Pregúntame lo que quieras sobre tus matas. También puedes mandarme una foto. 🌿'}</div>`}
       ${chat.map((m) => `<div class="msg ${m.role}">${m.role === 'bot' ? md(m.text) : esc(m.text)}</div>`).join('')}
     </div>
     ${chat.length ? '' : `<div class="chips">${suggestions.map((s) => `<button data-sug>${esc(s)}</button>`).join('')}</div>`}
@@ -1512,14 +1542,13 @@ async function viewAssistant(q = {}) {
       <button type="button" class="icon-btn" data-attach aria-label="Adjuntar foto">${I.camera}</button>
       <textarea id="ci" rows="1" placeholder="Escribe tu pregunta…"></textarea>
       <button class="icon-btn send" aria-label="Enviar">${I.send}</button></form></div>`);
-  wireBack();
   const chatEl = $view.querySelector('#chat');
   const input = $view.querySelector('#ci');
   const ap = $view.querySelector('#ap');
   window.scrollTo(0, document.body.scrollHeight);
   input.oninput = () => { input.style.height = 'auto'; input.style.height = Math.min(120, input.scrollHeight) + 'px'; };
   const clear = $view.querySelector('[data-clear]');
-  if (clear) clear.onclick = async () => { await db.set('chat', []); viewAssistant(q); };
+  if (clear) clear.onclick = async () => { await saveChat([]); viewAssistant(q); };
   $view.querySelectorAll('[data-sug]').forEach((b) => b.onclick = () => { input.value = b.textContent; send(); });
   $view.querySelector('[data-attach]').onclick = async () => {
     const file = await pickPhoto(); if (!file) return;
@@ -1539,12 +1568,13 @@ async function viewAssistant(q = {}) {
     $view.querySelector('.chips')?.remove();
     chatEl.insertAdjacentHTML('beforeend', `<div class="msg me">${img ? `<img src="${await photoURL(img)}" alt="">` : ''}${esc(qtext)}</div><div class="msg bot typing" id="typing">Pensando…</div>`);
     window.scrollTo(0, document.body.scrollHeight);
-    const history = await db.setting('chat', []);
+    const history = await loadChat();
     try {
       const b64 = img ? await blobToBase64((await db.get('photos', img)).blob) : null;
-      const answer = await askAssistant(history, qtext, b64, await gardenContext());
+      const cur = plant ? await db.get('plants', plant.id) : null;
+      const answer = plant ? await askAssistant(history, qtext, b64, await plantContext(cur), cur.name) : await askAssistant(history, qtext, b64, await gardenContext());
       history.push({ role: 'me', text: qtext + (img ? ' [con foto]' : '') }, { role: 'bot', text: answer });
-      await db.set('chat', history.slice(-40));
+      await saveChat(history);
       document.getElementById('typing').outerHTML = `<div class="msg bot">${md(answer)}</div>`;
     } catch (err) {
       document.getElementById('typing').outerHTML = `<div class="msg bot">${esc(err.message)}</div>`;
