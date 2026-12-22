@@ -1165,22 +1165,28 @@ async function viewFinder() {
   const f = state.finder;
   const species = await allSpecies();
   const favs = new Set(await db.setting('favorites', []));
-  const matches = species.filter((p) => f.fav ? favs.has(p.id) : ((p.levels || []).includes(f.level) && (f.shape === 'Todas' || p.style === f.shape) && (!f.easy || p.easy)));
+  const qn = (f.q || '').trim().toLowerCase();
+  const norm = (t) => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const matches = qn
+    ? species.filter((p) => norm(p.name).includes(norm(qn)) || norm(p.latin).includes(norm(qn)))
+    : species.filter((p) => f.fav ? favs.has(p.id) : ((p.levels || []).includes(f.level) && (f.shape === 'Todas' || p.style === f.shape) && (!f.easy || p.easy)));
   let cards = '';
   for (const s of matches) cards += await guideCard(s, 0, favs.has(s.id));
-  const emptyMsg = f.fav ? 'Toca el corazón de una mata para guardarla.' : f.level === 0 ? 'En oscuridad total necesitarás una lámpara de cultivo o cambiar la mata de lugar.' : 'Prueba otra forma o ajusta el filtro de cuidado.';
+  const emptyMsg = qn ? `No tengo “${esc(f.q)}” en las guías todavía.` : f.fav ? 'Toca el corazón de una mata para guardarla.' : 'Prueba otra forma o ajusta el filtro de cuidado.';
 
   render(`${backBar('#/')}
     <h1 class="page-title">Encuentra tu mata</h1>
     <p class="page-sub">Filtra según tu espacio o pídele ideas al experto.</p>
-    <div class="tabs2"><button data-v="0" class="${!f.fav ? 'on' : ''}">Para mi espacio</button><button data-v="1" class="${f.fav ? 'on' : ''}">Favoritas</button></div>
-    ${!f.fav ? `<div class="filters">
+    <div class="search">${I.search}<input class="input" id="fq" placeholder="Buscar entre ${species.length} matas…" value="${esc(f.q || '')}" autocomplete="off"></div>
+    ${qn ? '' : `<div class="tabs2"><button data-v="0" class="${!f.fav ? 'on' : ''}">Para mi espacio</button><button data-v="1" class="${f.fav ? 'on' : ''}">Favoritas</button></div>`}
+    ${!f.fav && !qn ? `<div class="filters">
       <div class="frow"><span style="display:flex;gap:6px;align-items:center"><span style="width:20px">${I.sun}</span> Luz</span><select class="input" id="fl">${LIGHT_LEVELS.map((l, i) => `<option value="${i}" ${i === f.level ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
       <div class="frow"><span style="display:flex;gap:6px;align-items:center"><span style="width:20px">${I.leaf}</span> Forma</span><select class="input" id="fs">${SHAPES.map((s) => `<option ${s === f.shape ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
       <div class="frow"><span>A veces olvido regar</span><button class="switch ${f.easy ? 'on' : ''}" id="fe" aria-label="A veces olvido regar"></button></div>
     </div>` : ''}
-    ${!f.fav ? `<p class="hint" style="margin:0 4px 10px">${plural(matches.length, 'mata encaja', 'matas encajan')} con tu espacio.</p>` : ''}
-    ${matches.length ? cards : `<div class="card-note">${emptyMsg}</div>`}
+    ${!f.fav && !qn && f.level === 0 ? `<div class="banner" style="margin-bottom:12px">${I.alert}<span>Ninguna mata vive en oscuridad total. Estas son las que mejor aguantan rincones muy oscuros, sobre todo si les das unas horas de bombillo LED blanco o una lámpara de cultivo.</span></div>` : ''}
+    ${qn ? `<p class="hint" style="margin:0 4px 10px">${plural(matches.length, 'resultado', 'resultados')} para “${esc(f.q)}”.</p>` : !f.fav ? `<p class="hint" style="margin:0 4px 10px">${plural(matches.length, 'mata encaja', 'matas encajan')} con tu espacio.</p>` : ''}
+    ${matches.length ? cards : `<div class="card-note">${emptyMsg}${qn ? `<div style="height:10px"></div><button class="btn btn-dark btn-block" data-aiguide>${I.sprout} Crear su guía con el experto</button>` : ''}</div>`}
     <div class="section-title"><h2>Pregúntale al experto</h2></div>
     <div class="card-note"><p class="small" style="margin:0 0 10px">Describe tu espacio y te recomienda matas que funcionen ahí.</p>
       <textarea class="input" id="fr" placeholder="Ej: apartamento en Bogotá, ventana al occidente, tengo un gato y viajo seguido"></textarea>
@@ -1188,6 +1194,17 @@ async function viewFinder() {
   wireBack();
   wireHearts($view, favs);
   $view.querySelectorAll('.tabs2 button').forEach((b) => b.onclick = () => { f.fav = b.dataset.v === '1'; viewFinder(); });
+  const fq = $view.querySelector('#fq');
+  let tq; fq.oninput = () => { clearTimeout(tq); tq = setTimeout(async () => { f.q = fq.value; await viewFinder(); const n = $view.querySelector('#fq'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 350); };
+  const ag = $view.querySelector('[data-aiguide]');
+  if (ag) ag.onclick = async () => {
+    ag.setAttribute('disabled', ''); ag.textContent = 'Preparando la guía…';
+    try {
+      const care = await careFor(f.q.trim(), '');
+      const sp = await ensureSpeciesFromScan({ commonName: care.commonName || f.q.trim(), latin: care.latin || '', care });
+      f.q = ''; location.hash = `#/guia/${sp.id}`;
+    } catch (e) { toast(e.message); ag.removeAttribute('disabled'); ag.textContent = 'Crear su guía con el experto'; }
+  };
   const fl = $view.querySelector('#fl'); if (fl) fl.onchange = () => { f.level = Number(fl.value); viewFinder(); };
   const fs = $view.querySelector('#fs'); if (fs) fs.onchange = () => { f.shape = fs.value; viewFinder(); };
   const fe = $view.querySelector('#fe'); if (fe) fe.onclick = () => { f.easy = !f.easy; viewFinder(); };
