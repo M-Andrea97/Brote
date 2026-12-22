@@ -949,7 +949,8 @@ async function runAnalysis() {
     const known = (await allSpecies()).filter((x) => mineIds.has(x.id)).map((x) => x.name);
     const imgs = [await photoBase64(s.photoId)];
     if (s.photo2) imgs.push(await photoBase64(s.photo2));
-    const result = await analyzePhoto(imgs, { plant, species, recent, knownSpecies: known, onSpecies: (top) => {
+    const latins = new Set((await allSpecies()).map((x) => (x.latin || '').toLowerCase()));
+    const result = await analyzePhoto(imgs, { plant, species, recent, knownSpecies: known, hasGuide: (l) => latins.has((l || '').toLowerCase()), onSpecies: (top) => {
       clearInterval(timer);
       const st = document.getElementById('st');
       if (st) st.textContent = `Es ${top.commonNames?.[0] || top.latin} (${Math.round(top.score * 100)}%). Revisando su salud…`;

@@ -50,7 +50,7 @@ export async function identifyPhoto(images) {
   } catch (e) { return null; }
 }
 
-export async function analyzePhoto(images, { onSpecies,  plant, species, recent = [], knownSpecies = [] } = {}) {
+export async function analyzePhoto(images, { onSpecies, hasGuide,  plant, species, recent = [], knownSpecies = [] } = {}) {
   const context = [];
   if (plant) {
     context.push(`Esta foto es de una mata que la persona ya registró como "${plant.name}"${species ? ` (la tiene anotada como ${species.name}${species.latin ? ', ' + species.latin : ''}; puede estar mal anotada, verifícalo con lo que ves)` : ''}.`);
@@ -87,7 +87,6 @@ Responde SOLO con un JSON válido (sin texto antes ni después) con esta forma e
   "trend": "mejora" | "igual" | "empeora" | "",
   "findings": [ { "issue": "problema (p. ej. exceso de riego)", "evidence": "qué se ve en la foto", "action": "qué hacer, concreto" } ],
   "nextSteps": ["acción corta 1", "acción corta 2"],
-  (máximo 3 hallazgos y 3 pasos; frases cortas y concretas)
   "care": {
     "light": "", "water": "", "humidity": "", "soil": "", "feed": "",
     "toxic": true, "toxicNote": "toxicidad para perros y gatos",
@@ -100,6 +99,7 @@ Responde SOLO con un JSON válido (sin texto antes ni después) con esta forma e
     "feedDays": 30
   }
 }
+Máximo 3 hallazgos y 3 pasos, con frases cortas y concretas.
 "levels" indica la luz que tolera (0 sin luz, 1 poca, 2 indirecta, 3 sol directo). "style" es "De piso", "Vertical" o "Colgante".
 Si la mata está sana, "findings" puede ir vacío. Revisa en especial: exceso o falta de riego, quemaduras de sol, falta de luz, plagas (cochinilla, araña roja, mosca blanca, trips, pulgón), hongos, falta de nutrientes y problemas de raíz o maceta.
 Si la foto no muestra una planta, responde {"isPlant": false, "summary": "qué se ve"}.`;
@@ -109,7 +109,12 @@ Si la foto no muestra una planta, responde {"isPlant": false, "summary": "qué s
   // 1) Pl@ntNet primero (rápido): mostramos la especie mientras Gemini revisa la salud.
   const ident = await Promise.race([identifyPhoto(imgs), new Promise((r) => setTimeout(() => r(null), 9000))]);
   if (ident && ident.length && onSpecies) onSpecies(ident[0]);
-  const data = await askFull('scan', [{ role: 'user', text: prompt + extra, images: imgs }], { system: EXPERT, json: true, ...(ident ? { plantnet: ident } : { identify: true }) });
+  let finalPrompt = prompt;
+  // Si ya tenemos la guía de esa especie, no pedimos los cuidados: la respuesta es más corta y llega antes.
+  if (ident && ident.length && ident[0].score >= 0.3 && hasGuide && hasGuide(ident[0].latin)) {
+    finalPrompt = prompt.replace(/,\n  "care": \{[\s\S]*?\n  \}\n\}/, '\n}') + '\nNo incluyas "care": ya tengo la guía de cuidados de esa especie.';
+  }
+  const data = await askFull('scan', [{ role: 'user', text: finalPrompt + extra, images: imgs }], { system: EXPERT, json: true, ...(ident ? { plantnet: ident } : { identify: true }) });
   if (ident && !data.plantnet) data.plantnet = ident;
   const r = parseJSON(data.text || '');
   const pn = (data.plantnet || []).filter((x) => x.latin);
