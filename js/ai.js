@@ -1,14 +1,14 @@
 // Experto en matas de Brote. El análisis corre en el servidor de Brote (IA gratuita de Cloudflare):
 // nadie tiene que poner claves. Las fotos solo viajan en el momento de analizarlas.
 
-async function askFull(kind, messages, { system = '', json = false, identify = false } = {}) {
+async function askFull(kind, messages, { system = '', json = false, identify = false, plantnet = null } = {}) {
   if (!navigator.onLine) throw new Error('Sin internet. El análisis necesita conexión; lo demás funciona sin ella.');
   let res;
   try {
     res = await fetch('api/ai', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ kind, system, messages, json, identify }),
+      body: JSON.stringify({ kind, system, messages, json, identify, ...(plantnet ? { plantnet } : {}) }),
     });
   } catch (e) {
     throw new Error('No hay conexión con Brote. Revisa tu internet.');
@@ -43,7 +43,14 @@ Hablas en español de Colombia, cálido, claro y práctico. Llamas "matas" a las
 Eres honesto: si la foto no permite asegurar algo, lo dices y propones cómo confirmarlo.
 No inventas especies: si no estás seguro, das la más probable con su nivel de confianza.`;
 
-export async function analyzePhoto(images, { plant, species, recent = [], knownSpecies = [] } = {}) {
+export async function identifyPhoto(images) {
+  try {
+    const d = await askFull('identify', [{ role: 'user', text: '', images: Array.isArray(images) ? images : [images] }]);
+    return d.plantnet || [];
+  } catch (e) { return null; }
+}
+
+export async function analyzePhoto(images, { onSpecies,  plant, species, recent = [], knownSpecies = [] } = {}) {
   const context = [];
   if (plant) {
     context.push(`Esta foto es de una mata que la persona ya registró como "${plant.name}"${species ? ` (la tiene anotada como ${species.name}${species.latin ? ', ' + species.latin : ''}; puede estar mal anotada, verifícalo con lo que ves)` : ''}.`);
@@ -80,6 +87,7 @@ Responde SOLO con un JSON válido (sin texto antes ni después) con esta forma e
   "trend": "mejora" | "igual" | "empeora" | "",
   "findings": [ { "issue": "problema (p. ej. exceso de riego)", "evidence": "qué se ve en la foto", "action": "qué hacer, concreto" } ],
   "nextSteps": ["acción corta 1", "acción corta 2"],
+  (máximo 3 hallazgos y 3 pasos; frases cortas y concretas)
   "care": {
     "light": "", "water": "", "humidity": "", "soil": "", "feed": "",
     "toxic": true, "toxicNote": "toxicidad para perros y gatos",
@@ -98,7 +106,11 @@ Si la foto no muestra una planta, responde {"isPlant": false, "summary": "qué s
 
   const imgs = Array.isArray(images) ? images : [images];
   const extra = imgs.length > 1 ? '\nLa primera foto muestra la mata completa y la segunda un acercamiento a la parte que preocupa; usa la segunda para el diagnóstico.' : '';
-  const data = await askFull('scan', [{ role: 'user', text: prompt + extra, images: imgs }], { system: EXPERT, json: true, identify: true });
+  // 1) Pl@ntNet primero (rápido): mostramos la especie mientras Gemini revisa la salud.
+  const ident = await Promise.race([identifyPhoto(imgs), new Promise((r) => setTimeout(() => r(null), 9000))]);
+  if (ident && ident.length && onSpecies) onSpecies(ident[0]);
+  const data = await askFull('scan', [{ role: 'user', text: prompt + extra, images: imgs }], { system: EXPERT, json: true, ...(ident ? { plantnet: ident } : { identify: true }) });
+  if (ident && !data.plantnet) data.plantnet = ident;
   const r = parseJSON(data.text || '');
   const pn = (data.plantnet || []).filter((x) => x.latin);
   if (r.isPlant !== false && pn.length && pn[0].score >= 0.2) {

@@ -3,7 +3,7 @@
 // 2) Gemini hace el diagnóstico (si existe GEMINI_KEY); si no, la IA gratuita de Cloudflare.
 const CF_MODELS = ['@cf/google/gemma-4-26b-a4b-it', '@cf/meta/llama-3.2-11b-vision-instruct'];
 const GEMINI_FALLBACK = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-2.5-flash'];
-const LIMITS = { scan: 50, chat: 100, recommend: 20 }; // por persona (IP) y por día
+const LIMITS = { scan: 50, identify: 80, chat: 100, recommend: 20 }; // por persona (IP) y por día
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 
 async function overLimit(request, kind) {
@@ -81,9 +81,14 @@ async function gemini(env, system, messages, wantJSON) {
   const body = { contents, generationConfig: { temperature: 0.3, ...(wantJSON ? { responseMimeType: 'application/json' } : {}) } };
   if (system) body.systemInstruction = { parts: [{ text: system }] };
   for (const model of await geminiModels(env)) {
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-      method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_KEY }, body: JSON.stringify(body),
+    // Razonamiento corto: responde mucho más rápido sin perder calidad en este tipo de tarea.
+    const think = /gemini-2\./.test(model) ? { thinkingConfig: { thinkingBudget: 1024 } } : { thinkingConfig: { thinkingLevel: 'low' } };
+    const call = (extra) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_KEY },
+      body: JSON.stringify({ ...body, generationConfig: { ...body.generationConfig, maxOutputTokens: 2048, ...extra } }),
     });
+    let res = await call(think);
+    if (res.status === 400) res = await call({}); // el modelo no acepta ese ajuste
     if (!res.ok) continue; // 404 modelo, 429 cupo, etc. → siguiente
     const data = await res.json();
     const text = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
@@ -165,9 +170,19 @@ export async function onRequestPost({ request, env }) {
     return json({ error: `Llegaste a ${what} de hoy. Mañana se renueva.` }, 429);
   }
 
+  if (kind === 'identify') {
+    const last = messages[messages.length - 1];
+    const pnOnly = await plantnet(env, last.images || (last.image ? [last.image] : []));
+    return json({ plantnet: pnOnly ? pnOnly.results : null, notFound: !!pnOnly?.notFound, used: lim.used, limit: LIMITS.identify });
+  }
+
   let system = String(body.system || '').slice(0, 8000);
   let pn = null;
-  if (body.identify) {
+  if (Array.isArray(body.plantnet)) {
+    pn = { results: body.plantnet.slice(0, 4).map((r) => ({ score: Number(r.score) || 0, latin: String(r.latin || '').slice(0, 80), commonNames: (r.commonNames || []).slice(0, 3).map((x) => String(x).slice(0, 60)), family: '' })) };
+    const last = messages[messages.length - 1];
+    last.text = (last.text || '') + plantnetContext(pn);
+  } else if (body.identify) {
     const last = messages[messages.length - 1];
     pn = await plantnet(env, last.images || (last.image ? [last.image] : []));
     if (pn) last.text = (last.text || '') + plantnetContext(pn);

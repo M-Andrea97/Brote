@@ -113,8 +113,13 @@ export async function photoURL(id, full = false) {
   return url;
 }
 
-export async function photoBase64(id) {
+// Para analizar se manda una versión más liviana (1024 px): sube más rápido y la IA ve lo mismo.
+export async function photoBase64(id, max = 1024) {
   const p = await db.get('photos', id);
+  try {
+    const img = await loadImage(p.blob);
+    if (Math.max(img.naturalWidth, img.naturalHeight) > max) return blobToBase64(await resize(img, max, 0.8));
+  } catch (e) { /* usa la original */ }
   return blobToBase64(p.blob);
 }
 
