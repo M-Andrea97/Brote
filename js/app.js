@@ -5,8 +5,22 @@ import { LOGO, HERO, plantArt, hashCode, I } from './art.js';
 
 const DAY = 864e5;
 const $view = document.getElementById('view');
+// La cámara se pide una sola vez: al salir del escáner solo se pausa y se reutiliza al volver.
 let camStream = null;
-function stopCamera() { if (camStream) { camStream.getTracks().forEach((t) => t.stop()); camStream = null; } }
+let camTimer = null;
+const camAlive = () => camStream && camStream.getVideoTracks().some((t) => t.readyState === 'live');
+function pauseCamera() {
+  if (!camStream) return;
+  camStream.getTracks().forEach((t) => { t.enabled = false; });
+  clearTimeout(camTimer);
+  camTimer = setTimeout(stopCamera, 10 * 60 * 1000); // se apaga del todo tras 10 min sin usarla
+}
+function stopCamera() { clearTimeout(camTimer); if (camStream) { camStream.getTracks().forEach((t) => t.stop()); camStream = null; } }
+async function getCamera() {
+  if (camAlive()) { clearTimeout(camTimer); camStream.getTracks().forEach((t) => { t.enabled = true; }); return camStream; }
+  camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } }, audio: false });
+  return camStream;
+}
 const state = { scan: null, pendingScan: null, finder: { level: 2, shape: 'Todas', easy: false, fav: false, q: '' }, guideTab: 'mine', chatImage: null };
 
 // ---------------- Utilidades ----------------
@@ -340,7 +354,7 @@ const routes = [
 ];
 
 async function router() {
-  stopCamera();
+  pauseCamera();
   const hash = location.hash.replace(/^#/, '') || '/';
   const [path, qs] = hash.split('?');
   const query = Object.fromEntries(new URLSearchParams(qs || ''));
@@ -528,6 +542,7 @@ async function viewForm(id, q = {}) {
       </div></div>
     ${editing ? '' : `<div class="field"><span class="label">¿Cuándo la regaste por última vez?</span><div class="seg" id="f-last">
       <button type="button" data-v="today" class="on">Hoy</button><button type="button" data-v="3">Hace unos días</button><button type="button" data-v="week">Hace una semana o más</button><button type="button" data-v="none">No recuerdo</button></div></div>`}
+    <div class="field"><label for="f-since">¿Desde cuándo la tienes?</label><input type="date" class="input" id="f-since" max="${new Date().toISOString().slice(0, 10)}" value="${(() => { const d = new Date(editing ? editing.created : Date.now()); const pd = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${pd(d.getMonth() + 1)}-${pd(d.getDate())}`; })()}"><span class="hint">La fecha en que llegó a tu jardín.</span></div>
     <div class="field"><label for="f-notes">Notas</label><textarea id="f-notes" class="input" placeholder="Ej: me la regaló mi mamá, la trasplanté en octubre…">${esc(p.notes || '')}</textarea></div>
     <button class="btn btn-dark btn-block" data-save>${editing ? 'Guardar cambios' : 'Guardar mata'}</button>
     ${editing ? `<div style="height:10px"></div><button class="btn btn-danger btn-block" data-del>${I.trash} Eliminar mata</button>` : ''}`);
@@ -613,11 +628,14 @@ async function viewForm(id, q = {}) {
     }
     const nm = name.value.trim() || (species.find((s) => s.id === speciesId)?.name) || 'Mi mata';
     const now = Date.now();
+    const sinceV = $view.querySelector('#f-since').value;
+    const since = sinceV ? (() => { const [y, m, d] = sinceV.split('-').map(Number); return Math.min(now, new Date(y, m - 1, d, 12).getTime()); })() : now;
     const plant = {
       ...(editing || { id: uid(), created: now, lastFed: null }),
       name: nm, speciesId, location: $view.querySelector('#f-loc').value.trim(), light: lightSel,
       waterEvery: Math.max(1, parseInt(w.value, 10) || 7), feedEvery: Math.max(0, parseInt(f.value, 10) || 0),
       notes: $view.querySelector('#f-notes').value.trim(), photoId, demo: false, waterAuto: auto,
+      created: since,
     };
     if (!editing) {
       const map = { today: now, 3: now - 3 * DAY, week: now - 8 * DAY, none: null };
@@ -626,13 +644,17 @@ async function viewForm(id, q = {}) {
     }
     await db.put('plants', plant);
     if (!editing) {
-      await db.put('events', { id: uid(), plantId: plant.id, type: 'created', date: now });
+      await db.put('events', { id: uid(), plantId: plant.id, type: 'created', date: since });
       if (plant.lastWatered) await db.put('events', { id: uid(), plantId: plant.id, type: 'water', date: plant.lastWatered });
       if (state.pendingScan) {
         await db.put('events', { id: uid(), plantId: plant.id, type: 'scan', date: now + 1, photoId: state.pendingScan.photoId, data: state.pendingScan.data });
         state.pendingScan = null;
       }
-    } else if (editing.photoId !== photoId && photoId) {
+    } else {
+      const ce = (await db.eventsFor(plant.id)).find((e) => e.type === 'created');
+      if (ce && ce.date !== since) { ce.date = since; await db.put('events', ce); }
+    }
+    if (editing && editing.photoId !== photoId && photoId) {
       await db.put('events', { id: uid(), plantId: plant.id, type: 'photo', date: now, photoId });
     }
     updateBadge();
@@ -690,7 +712,7 @@ async function viewPlant(q, id) {
     if (e.note) body += `<p>${esc(e.note)}</p>`;
     if (e.photoId) body += `<img src="${await photoURL(e.photoId)}" alt="" loading="lazy">`;
     tl += `<div class="tl"><span class="dot ${e.type}">${meta.icon}</span><div class="card">
-      ${e.type !== 'created' ? `<button class="del" data-delev="${e.id}">Borrar</button>` : ''}
+      ${e.type !== 'created' ? `<button class="del" data-delev="${e.id}">Borrar</button>` : ''}<button class="del" data-dateev="${e.id}">${e.type === 'created' ? 'Cambiar fecha' : 'Fecha'}</button>
       <div class="when">${cap(fmtDate(e.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))} · ${relDays(e.date)}</div>
       <div class="what">${meta.label}</div>${body}</div></div>`;
   }
@@ -699,7 +721,7 @@ async function viewPlant(q, id) {
     <div class="cover">${p.photoId ? `<img src="${await photoURL(p.photoId, true)}" alt="">` : plantArt(sp?.style, hashCode(p.id))}
       <button class="btn btn-sm btn-soft cover-btn" data-cover>${I.camera} ${p.photoId ? 'Cambiar foto' : 'Agregar foto'}</button></div>
     <div class="detail-head"><h1>${esc(p.name)}</h1>
-      <p>${sp ? `<a href="#/guia/${sp.id}">${esc(sp.name)}</a>${sp.latin ? ` · <i>${esc(sp.latin)}</i>` : ''}` : 'Especie sin definir · <a href="#/escanear?plant=' + id + '">escanéala</a>'}${p.location ? ` · ${esc(p.location)}` : ''}</p></div>
+      <p>${sp ? `<a href="#/guia/${sp.id}">${esc(sp.name)}</a>${sp.latin ? ` · <i>${esc(sp.latin)}</i>` : ''}` : 'Especie sin definir · <a href="#/escanear?plant=' + id + '">escanéala</a>'}${p.location ? ` · ${esc(p.location)}` : ''}</p><p class="small muted" style="margin-top:4px">En tu jardín desde el ${fmtDate(p.created, { day: 'numeric', month: 'long', year: 'numeric' })}</p></div>
     ${p.demo ? '<div class="banner">Esta es una mata de ejemplo.</div>' : ''}
     <div class="care-grid">
       <div class="care"><div class="k">${I.water} Riego · cada ${p.waterEvery} d${p.waterAuto !== false && sp ? ' · según especie' : ''}</div><div class="v ${wl?.cls === 'danger' ? 'late' : ''}">${wl ? wl.text : '—'}</div><button class="btn btn-sm btn-soft btn-block" data-care="water">${I.check} Regué</button></div>
@@ -753,6 +775,29 @@ async function viewPlant(q, id) {
       el.querySelector('[data-a="past"]').onclick = () => { close(); pastWaterSheet(p); };
     });
   };
+  $view.querySelectorAll('[data-dateev]').forEach((b) => b.onclick = async () => {
+    const ev = await db.get('events', b.dataset.dateev);
+    if (!ev) return;
+    const pad = (n) => String(n).padStart(2, '0');
+    const d = new Date(ev.date);
+    const cur = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    const max = new Date(); const maxS = `${max.getFullYear()}-${pad(max.getMonth() + 1)}-${pad(max.getDate())}`;
+    const label = ev.type === 'created' ? '¿Qué día llegó a tu jardín?' : `¿Qué día fue? (${(EVENT[ev.type] || {}).label || ''})`;
+    sheet(`<h2>${esc(label)}</h2><p class="lead">${ev.type === 'created' ? 'Pon la fecha en que la compraste, te la regalaron o la sembraste.' : 'Corrige la fecha de este registro.'}</p>
+      <input type="date" class="input" id="ed" max="${maxS}" value="${cur}"><div style="height:12px"></div>
+      <button class="btn btn-dark btn-block" data-ok>Guardar fecha</button>`, (el, close) => {
+      el.querySelector('[data-ok]').onclick = async () => {
+        const v = el.querySelector('#ed').value; if (!v) return;
+        const [y, m, dd] = v.split('-').map(Number);
+        const old = new Date(ev.date);
+        ev.date = new Date(y, m - 1, dd, old.getHours(), old.getMinutes()).getTime();
+        await db.put('events', ev);
+        if (ev.type === 'created') { const pl = await db.get('plants', p.id); pl.created = ev.date; await db.put('plants', pl); }
+        if (ev.type === 'water' || ev.type === 'feed') await recomputeLast(p.id);
+        close(); toast('Fecha actualizada'); router();
+      };
+    });
+  });
   $view.querySelectorAll('[data-delev]').forEach((b) => b.onclick = async () => {
     if (!(await confirmSheet('¿Borrar este registro?', 'Se quitará del historial de la mata.', 'Borrar', true))) return;
     const ev = await db.get('events', b.dataset.delev);
@@ -929,7 +974,7 @@ async function viewScan(q = {}) {
 
   const cam = document.getElementById('file-camera');
   const gal = document.getElementById('file-gallery');
-  const useFile = async (file) => { if (!file) return; stopCamera(); s.photoId = await savePhoto(file); router(); };
+  const useFile = async (file) => { if (!file) return; pauseCamera(); s.photoId = await savePhoto(file); router(); };
   const take = (input) => {
     input.value = '';
     input.onchange = () => useFile(input.files[0]);
@@ -950,10 +995,9 @@ async function viewScan(q = {}) {
     const shot = $view.querySelector('[data-shot]');
     let ok = false;
     try {
-      stopCamera();
-      camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } }, audio: false });
-      if (!document.body.contains(video)) { stopCamera(); return; }
-      video.srcObject = camStream;
+      const stream = await getCamera();
+      if (!document.body.contains(video)) { pauseCamera(); return; }
+      video.srcObject = stream;
       await video.play().catch(() => {});
       msg.remove(); ok = true;
     } catch (e) {
@@ -1435,5 +1479,5 @@ window.addEventListener('hashchange', router);
   await router();
   updateBadge();
   setTimeout(openingAlert, 500);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { updateBadge(); openingAlert(); if (location.hash.startsWith('#/escanear') && state.scan && !state.scan.photoId) router(); } else stopCamera(); });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { updateBadge(); openingAlert(); if (location.hash.startsWith('#/escanear') && state.scan && !state.scan.photoId) router(); } else pauseCamera(); });
 })();
