@@ -257,7 +257,7 @@ function hydrateWiki(root = $view) {
     const url = await wikiPhoto(el.dataset.latin);
     if (!url) return;
     const img = new Image();
-    img.alt = ''; img.loading = 'lazy'; img.referrerPolicy = 'no-referrer';
+    img.alt = ''; img.decoding = 'async'; img.referrerPolicy = 'no-referrer';
     img.onload = () => { el.innerHTML = ''; el.appendChild(img); el.classList.add('has-photo'); };
     const big = /\/\d+px-/.test(url) ? url.replace(/\/\d+px-/, '/500px-') : url;
     img.onerror = () => { if (img.src !== url) img.src = url; };
