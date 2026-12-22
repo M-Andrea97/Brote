@@ -1,8 +1,15 @@
 // Almacenamiento local en el celular (IndexedDB). Nada sale del dispositivo salvo las fotos
 // que tú mandas a analizar con tu propia clave de Gemini.
 const DB_NAME = 'brote';
-const DB_VERSION = 1;
-const STORES = ['plants', 'species', 'events', 'photos', 'settings'];
+const DB_VERSION = 2;
+const STORES = ['plants', 'species', 'events', 'photos', 'settings', 'tombstones'];
+// Lo que viaja a la nube. De los ajustes solo algunos.
+export const SYNC_STORES = ['plants', 'species', 'events', 'settings', 'photos'];
+export const SYNC_SETTINGS = ['favorites'];
+const listeners = new Set();
+export function onLocalChange(fn) { listeners.add(fn); }
+const changed = () => listeners.forEach((fn) => { try { fn(); } catch (e) { /* */ } });
+const syncable = (name, value) => SYNC_STORES.includes(name) && (name !== 'settings' || SYNC_SETTINGS.includes(value?.key ?? value));
 
 let dbPromise;
 function open() {
@@ -19,6 +26,7 @@ function open() {
       }
       if (!db.objectStoreNames.contains('photos')) db.createObjectStore('photos', { keyPath: 'id' });
       if (!db.objectStoreNames.contains('settings')) db.createObjectStore('settings', { keyPath: 'key' });
+      if (!db.objectStoreNames.contains('tombstones')) db.createObjectStore('tombstones', { keyPath: 'key' });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -41,8 +49,22 @@ async function store(name, mode = 'readonly') {
 export const db = {
   async all(name) { return wrap((await store(name)).getAll()); },
   async get(name, id) { return wrap((await store(name)).get(id)); },
-  async put(name, value) { await wrap((await store(name, 'readwrite')).put(value)); return value; },
-  async del(name, id) { return wrap((await store(name, 'readwrite')).delete(id)); },
+  async put(name, value) {
+    if (syncable(name, value)) { value._u = Date.now(); }
+    await wrap((await store(name, 'readwrite')).put(value));
+    if (syncable(name, value)) changed();
+    return value;
+  },
+  async del(name, id) {
+    await wrap((await store(name, 'readwrite')).delete(id));
+    if (syncable(name, id)) {
+      await wrap((await store('tombstones', 'readwrite')).put({ key: name + ':' + id, store: name, id, _u: Date.now() }));
+      changed();
+    }
+  },
+  // Cambios que vienen de la nube: se guardan sin marcarlos como nuevos.
+  async putRemote(name, value) { return wrap((await store(name, 'readwrite')).put(value)); },
+  async delRemote(name, id) { return wrap((await store(name, 'readwrite')).delete(id)); },
   async clear(name) { return wrap((await store(name, 'readwrite')).clear()); },
   async eventsFor(plantId) {
     const s = await store('events');
@@ -131,7 +153,7 @@ export function blobToBase64(blob) {
   });
 }
 
-function base64ToBlob(b64, type = 'image/jpeg') {
+export function base64ToBlob(b64, type = 'image/jpeg') {
   const bin = atob(b64);
   const arr = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);

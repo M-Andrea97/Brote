@@ -375,3 +375,44 @@ select.input { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://ww
 .reco-card .b { padding: 10px 12px 12px; }
 .reco-card h3 { font-size: 15px; font-weight: 800; letter-spacing: -0.01em; }
 .reco-card p { margin: 3px 0 0; font-size: 12.5px; color: var(--muted); line-height: 1.35; }
+
+.link-code { font-family: var(--serif); font-size: 44px; font-weight: 700; letter-spacing: .08em; color: var(--green); text-align: center; background: var(--mint); border-radius: 20px; padding: 18px 10px; margin: 6px 0 10px; }
+.link-input { text-align: center; font-size: 26px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; }
+
+.hero-lead { position: relative; z-index: 2; max-width: 58%; margin: -8px 0 16px; color: #2E5B49; font-size: 14.5px; line-height: 1.4; }
+.hero-first h1 { margin-bottom: 12px; }
+.first-steps { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
+.first-steps a { background: var(--surface); border-radius: 20px; padding: 14px; text-decoration: none; display: grid; gap: 8px; box-shadow: 0 1px 0 var(--line); color: var(--green); }
+.first-steps a svg { width: 26px; height: 26px; }
+.first-steps span { display: grid; gap: 2px; font-size: 13px; color: var(--muted); line-height: 1.35; }
+.first-steps b { color: var(--ink); font-size: 15px; }
+.link-btn { background: none; border: 0; padding: 0; color: var(--green); font-weight: 700; text-decoration: underline; cursor: pointer; font-size: inherit; }
+.tagline { text-align: center; font-family: var(--serif); font-size: 19px; color: var(--green); margin: 26px 10px 0; }
+
+.fab { position: fixed; right: max(16px, calc(50% - 280px + 16px)); bottom: calc(100px + var(--safe-b)); z-index: 25; display: flex; align-items: center; gap: 6px; background: var(--green); color: #fff; text-decoration: none; border-radius: 999px; padding: 6px 14px 6px 6px; box-shadow: 0 8px 24px rgba(26,77,59,.28); font-weight: 700; font-size: 14px; }
+.fab svg { width: 38px; height: 38px; background: var(--mint); border-radius: 50%; padding: 3px; }
+.fab:active { transform: scale(.96); }
+
+.ta { position: relative; }
+.ta-list { position: absolute; left: 0; right: 0; top: calc(100% + 6px); background: var(--surface); border-radius: 18px; box-shadow: 0 10px 30px rgba(26,77,59,.16); z-index: 15; overflow: hidden; max-height: 320px; overflow-y: auto; }
+.ta-list button { display: block; width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); padding: 12px 15px; font-size: 15px; font-weight: 600; cursor: pointer; color: var(--ink); }
+.ta-list button i { color: var(--muted); font-weight: 400; font-size: 13px; margin-left: 4px; }
+.ta-list .ta-new { color: var(--green); display: flex; gap: 6px; align-items: center; }
+.ta-list .ta-new svg { width: 16px; height: 16px; }
+.ta-list .ta-none { color: var(--muted); font-weight: 500; border-bottom: 0; }
+
+.tagchips { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 4px; }
+.tagchips button { border: 1.5px solid transparent; background: rgba(255,255,255,.75); color: var(--green); border-radius: 999px; padding: 8px 12px; font-weight: 700; font-size: 13.5px; cursor: pointer; }
+.tagchips button.on { background: var(--green); color: #fff; }
+
+.hero-mascot { position: absolute; right: 10px; bottom: 6px; width: 150px; display: flex; flex-direction: column; align-items: flex-end; pointer-events: none; }
+.hero-mascot .mascot { width: 118px; height: auto; animation: bob 3.2s ease-in-out infinite; }
+.hero-mascot .bubble { order: -1; background: #fff; color: var(--green); font-weight: 700; font-size: 12.5px; line-height: 1.25; padding: 8px 11px; border-radius: 16px 16px 4px 16px; box-shadow: 0 4px 14px rgba(26,77,59,.12); margin-bottom: 4px; max-width: 160px; }
+.hero { min-height: 240px; }
+.hero-mascot { width: 40%; max-width: 170px; }
+@keyframes bob { 50% { transform: translateY(-5px) rotate(-3deg); } }
+.mascot.big { width: 150px; height: auto; margin: 0 auto 4px; display: block; }
+.confetti { position: fixed; inset: 0; pointer-events: none; z-index: 100; overflow: hidden; }
+.confetti i { position: absolute; top: -20px; width: 10px; height: 16px; border-radius: 3px; animation: fall 2.2s cubic-bezier(.2,.6,.4,1) forwards; }
+@keyframes fall { to { top: 110%; transform: translateX(40px) rotate(720deg); } }
+.tl .dot.leaf { background: #DFF3E2; color: #2F7A4A; }

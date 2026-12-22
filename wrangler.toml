@@ -4,3 +4,11 @@ compatibility_date = "2026-12-01"
 
 [ai]
 binding = "AI"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "brote-db"
+database_id = "590c2841-6f10-436a-bc82-10951df067ef"
+
+[vars]
+GOOGLE_CLIENT_ID = "1043863653928-2avdklu19enphfo1eusrra7t0cc3v9dc.apps.googleusercontent.com"

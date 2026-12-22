@@ -370,3 +370,43 @@ export function ncsuLink(latin) {
   const slug = latin.toLowerCase().replace(/ /g, '-');
   return 'https://plants.ces.ncsu.edu/plants/' + slug + '/';
 }
+
+// ---------- Etiquetas para los filtros de "Encuentra tu mata" ----------
+const FLOWER_GENERA = new Set(['Spathiphyllum','Anthurium','Phalaenopsis','Streptocarpus','Guzmania','Hoya','Schlumbergera','Euphorbia pulcherrima','Cattleya','Pelargonium','Lavandula','Rosa','Bougainvillea','Hydrangea','Rhododendron','Agapanthus','Dendrobium','Oncidium','Clivia','Hippeastrum','Zantedeschia','Gerbera','Chrysanthemum','Impatiens','Cyclamen','Aeschynanthus','Gardenia','Jasminum','Hibiscus','Fuchsia','Petunia','Tagetes','Calendula','Dianthus','Lilium','Alstroemeria','Brugmansia','Plumbago','Duranta','Lantana','Nerium','Ixora','Camellia','Gazania','Portulaca','Epiphyllum','Euphorbia milii','Strelitzia','Passiflora','Thunbergia','Callistemon','Kalanchoe blossfeldiana']);
+const OUTDOOR = new Set(['Brugmansia','Nerium','Callistemon','Podocarpus','Euonymus','Duranta','Lantana','Bougainvillea','Passiflora','Agave','Cereus','Colocasia','Buxus','Citrus','Thunbergia','Hydrangea','Agapanthus','Rhododendron','Camellia','Plumbago','Ixora','Gazania','Tagetes','Lavandula','Rosa','Solanum','Capsicum','Fragaria','Cymbopogon','Aloysia','Ruta','Kroenleinia','Echinocactus']);
+const BIG = new Set(['Monstera deliciosa','Ficus lyrata','Ficus elastica','Ficus benjamina','Dypsis','Howea','Ravenea','Livistona','Caryota','Phoenix','Strelitzia','Alocasia macrorrhizos','Colocasia','Schefflera','Pachira','Yucca','Beaucarnea','Thaumatophyllum','Cycas','Dracaena fragrans','Rhapis','Fatsia','Dieffenbachia','Brugmansia','Nerium','Citrus','Hibiscus']);
+const SMALL = new Set(['Peperomia','Pilea','Fittonia','Haworthiopsis','Echeveria','Mammillaria','Lithops','Sedum','Streptocarpus','Aristaloe','Gasteria','Crassula perforata','Graptopetalum','Kalanchoe tomentosa','Hypoestes','Oxalis','Maranta','Phalaenopsis','Cyclamen','Ocimum','Thymus','Mentha','Coriandrum','Petroselinum','Allium','Saintpaulia','Aglaonema','Zamioculcas','Opuntia','Echinocactus','Kroenleinia','Euphorbia milii','Haworthia','Begonia','Caladium','Guzmania','Dendrobium','Oncidium']);
+const WARM = new Set(['Codiaeum','Caladium','Alocasia','Colocasia','Adenium','Ixora','Hibiscus','Bougainvillea','Dypsis','Ocimum','Cymbopogon','Capsicum','Solanum','Plumbago','Duranta','Lantana','Nerium','Passiflora','Thunbergia','Cereus','Kroenleinia','Echinocactus','Agave']);
+const COLD = new Set(['Fuchsia','Hydrangea','Rhododendron','Camellia','Cyclamen','Alstroemeria','Fatsia','Dianthus','Calendula','Fragaria','Hedera','Aspidistra','Zantedeschia','Lavandula','Salvia rosmarinus','Thymus','Mentha','Petroselinum','Coriandrum','Pelargonium','Agapanthus','Buxus','Podocarpus','Euonymus','Callistemon','Brugmansia','Rosa','Crassula','Echeveria','Aloe','Chlorophytum']);
+
+const has = (set, latin) => { if (!latin) return false; const g = latin.split(' ')[0]; return set.has(latin) || set.has(g); };
+
+export function speciesTags(sp) {
+  const latin = sp.latin || '';
+  const levels = sp.levels || [2];
+  const outdoor = has(OUTDOOR, latin) || (levels.length === 1 && levels[0] === 3 && !/^(Echeveria|Aloe|Mammillaria|Haworthiopsis|Sedum|Crassula|Lithops|Opuntia|Euphorbia)/.test(latin));
+  const small = has(SMALL, latin) || ((sp.style === 'Colgante' || sp.style === 'Vertical') && !has(BIG, latin));
+  return {
+    pets: !sp.toxic,
+    beginner: !!sp.easy,
+    travel: (sp.waterDays || 7) >= 10,
+    flowers: has(FLOWER_GENERA, latin) || /flor/i.test(sp.detail || ''),
+    office: levels.some((l) => l <= 1) || (levels.includes(2) && !!sp.easy && !outdoor),
+    apartment: !outdoor,
+    small: small && !has(BIG, latin),
+    cold: !has(WARM, latin),
+    warm: !has(COLD, latin) || has(WARM, latin) || levels.includes(3),
+  };
+}
+
+export const FINDER_TAGS = [
+  ['pets', '🐶 Tengo perros o gatos'],
+  ['beginner', '🌱 Soy principiante'],
+  ['travel', '✈️ Viajo seguido'],
+  ['flowers', '🌸 Quiero flores'],
+  ['office', '🏢 Para mi oficina'],
+  ['apartment', '🏠 Vivo en apartamento'],
+  ['small', '📏 Tengo poco espacio'],
+  ['cold', '❄️ Clima frío'],
+  ['warm', '☀️ Clima cálido'],
+];

@@ -97,3 +97,21 @@ export const I = {
   trend: '<svg viewBox="0 0 24 24"><path d="m3 17 6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg>',
   leaf: '<svg viewBox="0 0 24 24"><path d="M5 19c0-8 5-14 15-15-1 10-7 15-15 15Z"/><path d="M5 19c3-4 6-7 10-9"/></svg>',
 };
+
+// ---------- Mascota: la regadera de Brote con distintas caras ----------
+const FACES = {
+  happy: '<circle cx="50" cy="62" r="4" fill="#1A4D3B"/><circle cx="72" cy="62" r="4" fill="#1A4D3B"/><path d="M52 73c5 5 13 5 18 0" fill="none" stroke="#1A4D3B" stroke-width="3.5" stroke-linecap="round"/><circle cx="43" cy="70" r="4" fill="#F4A6A0" opacity=".7"/><circle cx="79" cy="70" r="4" fill="#F4A6A0" opacity=".7"/>',
+  thirsty: '<path d="M45 60q5-4 10 0M67 60q5-4 10 0" fill="none" stroke="#1A4D3B" stroke-width="3.5" stroke-linecap="round"/><ellipse cx="61" cy="75" rx="5" ry="4" fill="#1A4D3B"/><path d="M84 46c3 4 3 8 0 10-3-2-3-6 0-10z" fill="#7CC4E8"/>',
+  worried: '<circle cx="50" cy="63" r="4" fill="#1A4D3B"/><circle cx="72" cy="63" r="4" fill="#1A4D3B"/><path d="M43 54l12 3M79 54l-12 3" stroke="#1A4D3B" stroke-width="3" stroke-linecap="round"/><path d="M52 77c5-4 13-4 18 0" fill="none" stroke="#1A4D3B" stroke-width="3.5" stroke-linecap="round"/>',
+  party: '<path d="M44 63q6-7 12 0M66 63q6-7 12 0" fill="none" stroke="#1A4D3B" stroke-width="3.5" stroke-linecap="round"/><path d="M50 70c4 9 18 9 22 0z" fill="#1A4D3B"/><circle cx="20" cy="22" r="3" fill="#F4A6A0"/><circle cx="104" cy="16" r="3" fill="#7CC4E8"/><path d="M96 34l6-4M14 40l-5-3M108 44l5 1" stroke="#FFC857" stroke-width="3" stroke-linecap="round"/>',
+};
+export function mascot(mood = 'happy', cls = 'mascot') {
+  return `<svg class="${cls}" viewBox="0 0 124 110" aria-hidden="true" style="stroke:none">
+    <path d="M100 52c11-2 18 6 16 15-2 8-10 12-17 10" fill="none" stroke="#FFC857" stroke-width="7" stroke-linecap="round"/>
+    <path d="M26 56 6 40l-4 6 20 18z" fill="#F7B733"/><ellipse cx="4" cy="42" rx="5" ry="7" fill="#F7B733" transform="rotate(-38 4 42)"/>
+    <path d="M30 44h62c5 0 8 3 8 8v30c0 11-9 20-20 20H42c-11 0-20-9-20-20V52c0-5 3-8 8-8z" fill="#FFC857"/>
+    <path d="M42 30c0-5 4-9 9-9h20c5 0 9 4 9 9v14H42z" fill="#FFD36E"/>
+    <path d="M60 21c-2-9 3-15 10-17-1 8-4 13-10 17z" fill="#7BC47F"/><path d="M60 21c1-7-3-12-9-13 0 6 3 10 9 13z" fill="#5FA868"/>
+    ${FACES[mood] || FACES.happy}
+  </svg>`;
+}
