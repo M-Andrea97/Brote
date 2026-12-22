@@ -3,19 +3,28 @@
 // 2) Gemini hace el diagnóstico (si existe GEMINI_KEY); si no, la IA gratuita de Cloudflare.
 const CF_MODELS = ['@cf/google/gemma-4-26b-a4b-it', '@cf/meta/llama-3.2-11b-vision-instruct'];
 const GEMINI_FALLBACK = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-2.5-flash'];
-const LIMITS = { scan: 50, identify: 80, chat: 100, recommend: 20 }; // por persona (IP) y por día
+const LIMITS = { scan: 100, identify: 300, chat: 100, recommend: 30 };
+const IP_CAP = 600; // tope por red al día, para evitar abusos // por persona (IP) y por día
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 
+// Día según la hora de Colombia, para que el conteo se renueve a medianoche local.
+const today = () => new Date(Date.now() - 5 * 3600_000).toISOString().slice(0, 10);
+async function bump(key, max) {
+  const req = new Request(key);
+  const hit = await caches.default.match(req);
+  const used = hit ? parseInt(await hit.text(), 10) || 0 : 0;
+  if (used >= max) return { over: true, used };
+  await caches.default.put(req, new Response(String(used + 1), { headers: { 'cache-control': 'max-age=90000' } }));
+  return { over: false, used: used + 1 };
+}
 async function overLimit(request, kind) {
   const ip = request.headers.get('cf-connecting-ip') || 'anon';
-  const day = new Date().toISOString().slice(0, 10);
-  const key = new Request(`https://brote-limits.internal/${kind}/${day}/${encodeURIComponent(ip)}`);
-  const cache = caches.default;
-  const hit = await cache.match(key);
-  const used = hit ? parseInt(await hit.text(), 10) || 0 : 0;
-  if (used >= LIMITS[kind]) return { over: true, used };
-  await cache.put(key, new Response(String(used + 1), { headers: { 'cache-control': 'max-age=90000' } }));
-  return { over: false, used: used + 1 };
+  const dev = (request.headers.get('x-brote-device') || '').toLowerCase();
+  const who = /^[a-z0-9]{8,40}$/.test(dev) ? `d-${dev}` : `ip-${ip}`;
+  const day = today();
+  const net = await bump(`https://brote-limits.internal/net/${kind}/${day}/${encodeURIComponent(ip)}`, kind === 'scan' ? IP_CAP : IP_CAP * 2);
+  if (net.over) return { over: true, used: LIMITS[kind] };
+  return bump(`https://brote-limits.internal/${kind}/${day}/${encodeURIComponent(who)}`, LIMITS[kind]);
 }
 
 const b64ToBytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
@@ -168,7 +177,7 @@ export async function onRequestPost({ request, env }) {
 
   const lim = await overLimit(request, kind);
   if (lim.over) {
-    const what = kind === 'scan' ? `los ${LIMITS.scan} escaneos` : kind === 'chat' ? `las ${LIMITS.chat} preguntas` : `las ${LIMITS.recommend} recomendaciones`;
+    const what = kind === 'scan' || kind === 'identify' ? `los ${LIMITS.scan} escaneos` : kind === 'chat' ? `las ${LIMITS.chat} preguntas` : `las ${LIMITS.recommend} recomendaciones`;
     return json({ error: `Llegaste a ${what} de hoy. Mañana se renueva.` }, 429);
   }
 
@@ -179,6 +188,37 @@ export async function onRequestPost({ request, env }) {
   }
 
   let system = String(body.system || '').slice(0, 8000);
+  const wantJSON = !!body.json;
+  const level = ['minimal', 'low', 'medium'].includes(body.think) ? body.think : 'low';
+
+  // Escaneo en un solo envío: primero llega la especie (Pl@ntNet) y luego el diagnóstico (Gemini).
+  if (kind === 'scan' && body.stream) {
+    const enc = new TextEncoder();
+    const { readable, writable } = new TransformStream();
+    const w = writable.getWriter();
+    const send = (obj) => w.write(enc.encode(JSON.stringify(obj) + '\n'));
+    (async () => {
+      try {
+        const last = messages[messages.length - 1];
+        const pn2 = await plantnet(env, last.images || (last.image ? [last.image] : []));
+        await send({ t: 'species', plantnet: pn2 ? pn2.results : null });
+        if (pn2) last.text = (last.text || '') + plantnetContext(pn2);
+        const top = pn2?.results?.[0];
+        const guides = Array.isArray(body.guides) ? body.guides : [];
+        if (top && top.score >= 0.3 && guides.includes(top.latin.toLowerCase())) {
+          last.text = last.text.replace(/,\n  "care": \{[\s\S]*?\n  \}\n\}/, '\n}') + '\nNo incluyas "care": ya tengo la guía de cuidados de esa especie.';
+        }
+        let out = env.GEMINI_KEY ? await gemini(env, system, messages, wantJSON, [], level) : null;
+        if (!out) out = await cloudflare(env, system, messages, 1600);
+        if (out?.quota || !out) await send({ t: 'error', error: out?.quota ? 'Brote ya usó todo su cupo gratuito de hoy. Vuelve a intentar mañana.' : 'No se pudo analizar ahora. Intenta de nuevo en un momento.' });
+        else await send({ t: 'result', text: out.text, model: out.model, plantnet: pn2 ? pn2.results : null, used: lim.used, limit: LIMITS.scan });
+      } catch (e) {
+        await send({ t: 'error', error: 'No se pudo analizar ahora. Intenta de nuevo.' });
+      } finally { await w.close(); }
+    })();
+    return new Response(readable, { headers: { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' } });
+  }
+
   let pn = null;
   if (Array.isArray(body.plantnet)) {
     pn = { results: body.plantnet.slice(0, 4).map((r) => ({ score: Number(r.score) || 0, latin: String(r.latin || '').slice(0, 80), commonNames: (r.commonNames || []).slice(0, 3).map((x) => String(x).slice(0, 60)), family: '' })) };
@@ -190,9 +230,7 @@ export async function onRequestPost({ request, env }) {
     if (pn) last.text = (last.text || '') + plantnetContext(pn);
   }
 
-  const wantJSON = !!body.json;
   const log = [];
-  const level = ['minimal', 'low', 'medium'].includes(body.think) ? body.think : 'low';
   let out = env.GEMINI_KEY ? await gemini(env, system, messages, wantJSON, log, level) : null;
   if (!out) out = await cloudflare(env, system, messages, kind === 'scan' ? 1600 : 900);
   if (out?.quota) return json({ error: 'Brote ya usó todo su cupo gratuito de hoy. Vuelve a intentar mañana.' }, 429);

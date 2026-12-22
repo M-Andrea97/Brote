@@ -282,6 +282,47 @@ function hydrateWiki(root = $view) {
   });
 }
 
+// ---------------- Recomendaciones según tu jardín ----------------
+async function recommendForMe(limit = 8) {
+  const mine = await plants();
+  if (!mine.length) return [];
+  const all = await allSpecies();
+  const byId = new Map(all.map((x) => [x.id, x]));
+  const owned = mine.map((p) => ({ p, sp: byId.get(p.speciesId) })).filter((x) => x.sp);
+  const ownedIds = new Set(owned.map((x) => x.sp.id));
+  const lights = mine.map((p) => p.light ?? 2);
+  const easyShare = owned.length ? owned.filter((x) => x.sp.easy).length / owned.length : 0.5;
+  const petSafe = owned.length && owned.every((x) => !x.sp.toxic);
+  const styles = {};
+  owned.forEach((x) => { styles[x.sp.style] = (styles[x.sp.style] || 0) + 1; });
+  const favStyle = Object.entries(styles).sort((a, b) => b[1] - a[1])[0]?.[0];
+  const out = [];
+  for (const sp of all) {
+    if (ownedIds.has(sp.id) || !sp.latin) continue;
+    let score = 0; let reason = '';
+    const lightMatch = owned.find((x) => (sp.levels || []).includes(x.p.light ?? 2));
+    if (lightMatch) { score += 3; reason = `Aguanta la misma luz que tu ${lightMatch.p.name}.`; }
+    else if (lights.some((l) => (sp.levels || []).includes(l))) score += 2;
+    else score -= 3;
+    const genus = sp.latin.split(' ')[0];
+    const relative = owned.find((x) => x.sp.latin && x.sp.latin.split(' ')[0] === genus);
+    if (relative) { score += 2; reason = `Es pariente de tu ${relative.p.name}: se cuida parecido.`; }
+    if (favStyle && sp.style === favStyle) score += 1;
+    if (easyShare >= 0.6 && sp.easy) { score += 1.5; if (!reason) reason = 'Fácil de cuidar, como las que ya tienes.'; }
+    if (easyShare < 0.4 && !sp.easy) score += 0.5;
+    if (petSafe) { if (sp.toxic) score -= 2; else { score += 1; if (!relative) reason = reason ? reason.replace(/\.$/, '') + ' y es segura con mascotas.' : 'Segura con mascotas, como tus matas.'; } }
+    score += ((hashCode(sp.id + new Date().toDateString()) >>> 0) % 100) / 400; // variedad diaria
+    out.push({ sp, score, reason: reason || 'Encaja con tu espacio.' });
+  }
+  return out.sort((a, b) => b.score - a.score).slice(0, limit);
+}
+
+async function recoStrip(limit = 8) {
+  const recs = await recommendForMe(limit);
+  if (!recs.length) return '';
+  return `<div class="reco">${recs.map((r) => `<a class="reco-card" href="#/guia/${r.sp.id}"><div class="ph">${wikiSlot(r.sp.latin, r.sp.style, hashCode(r.sp.id))}</div><div class="b"><h3>${esc(r.sp.name)}</h3><p>${esc(r.reason)}</p></div></a>`).join('')}</div>`;
+}
+
 // ---------------- Router ----------------
 const routes = [
   [/^\/?$/, viewGarden],
@@ -374,6 +415,7 @@ async function viewGarden() {
       <div class="empty"><h3>¿Cuál será la primera?</h3><p>Toma una foto o crea la ficha a mano. Puedes agregar todas tus matas.</p>
       <div class="stack"><a class="btn btn-soft btn-block" href="#/nueva">${I.plus} Añadir mi primera mata</a>
       <button class="btn btn-soft btn-block" data-demo>Explorar jardín de ejemplo</button></div></div>`}
+    ${list.length ? await (async () => { const strip = await recoStrip(6); return strip ? `<div class="section-title"><h2 style="font-size:22px">Te podrían gustar</h2><span class="spacer"></span><a class="btn btn-sm btn-ghost" href="#/encuentra">Ver más</a></div>${strip}` : ''; })() : ''}
     <div class="stack" style="margin-top:28px">
       <a class="btn btn-soft btn-block" href="#/asistente">${I.chat} Asistente de Brote</a>
       <a class="btn btn-ghost btn-block" href="#/ajustes">${I.gear} Ajustes y copia de seguridad</a>
@@ -883,7 +925,7 @@ async function viewScan(q = {}) {
       </div>
       <div class="btn-row" style="margin-top:12px"><button class="btn btn-soft" data-retake>${I.camera} Repetir</button><button class="btn btn-dark" data-analyze>${I.scan} Analizar</button></div>` : ''}
     ${plantChips}
-    <p class="hint center" style="margin-top:12px">Gratis · ${u ? `${Math.max(0, u.limit - u.used)} de ${u.limit} escaneos disponibles hoy` : 'hasta 50 escaneos al día'}</p>`);
+    <p class="hint center" style="margin-top:12px">Gratis · ${u ? `${Math.max(0, u.limit - u.used)} de ${u.limit} escaneos disponibles hoy` : 'hasta 100 escaneos al día'}</p>`);
 
   const cam = document.getElementById('file-camera');
   const gal = document.getElementById('file-gallery');
@@ -930,6 +972,7 @@ async function viewScan(q = {}) {
   }
   const a = $view.querySelector('[data-analyze]');
   if (a) a.onclick = runAnalysis;
+  if (s.autoRun && a) { s.autoRun = false; setTimeout(runAnalysis, 50); }
 }
 
 async function runAnalysis() {
@@ -949,8 +992,8 @@ async function runAnalysis() {
     const known = (await allSpecies()).filter((x) => mineIds.has(x.id)).map((x) => x.name);
     const imgs = [await photoBase64(s.photoId)];
     if (s.photo2) imgs.push(await photoBase64(s.photo2));
-    const latins = new Set((await allSpecies()).map((x) => (x.latin || '').toLowerCase()));
-    const result = await analyzePhoto(imgs, { plant, species, recent, knownSpecies: known, hasGuide: (l) => latins.has((l || '').toLowerCase()), onSpecies: (top) => {
+    const guides = (await allSpecies()).map((x) => (x.latin || '').toLowerCase()).filter(Boolean);
+    const result = await analyzePhoto(imgs, { plant, species, recent, knownSpecies: known, guides, onSpecies: (top) => {
       clearInterval(timer);
       const st = document.getElementById('st');
       if (st) st.textContent = `Es ${top.commonNames?.[0] || top.latin} (${Math.round(top.score * 100)}%). Revisando su salud…`;
@@ -980,6 +1023,8 @@ async function runAnalysis() {
 }
 
 async function saveScanTo(plant, s) {
+  const prev = (await db.eventsFor(plant.id)).find((e) => e.type === 'scan' && e.photoId === s.photoId);
+  if (prev) await db.del('events', prev.id);
   await db.put('events', { id: uid(), plantId: plant.id, type: 'scan', date: Date.now(), photoId: s.photoId, data: { ...scanData(s.result), closeupId: s.photo2 || null } });
   s.saved = plant.id;
 }
@@ -999,7 +1044,8 @@ async function renderScanResult() {
 
   render(`<div class="topbar"><button class="back" data-new>${I.back} Nuevo escaneo</button></div>
     <div class="result-head"><div class="thumb"><img src="${await photoURL(s.photoId)}" alt=""></div>
-      <div><h1>${esc(cap(r.commonName || 'Mata'))}</h1><p>${esc(r.latin || '')}${r.corrected ? '' : r.idSource ? ` · ${r.idScore}% de coincidencia` : r.confidence ? ` · confianza ${esc(r.confidence)}` : ''}</p>${r.idSource && !r.corrected ? `<span class="chip ok" style="margin-top:6px">${I.check} Identificada con ${esc(r.idSource)}</span>` : ''}</div></div>
+      <div><h1>${esc(cap(r.commonName || 'Mata'))}</h1><p>${esc(r.latin || '')}${r.corrected ? '' : r.idSource ? ` · ${r.idScore}% de coincidencia` : r.confidence ? ` · confianza ${esc(r.confidence)}` : ''}</p>${r.idSource && !r.corrected ? (r.idScore >= 80 && r.agree ? `<span class="chip ok" style="margin-top:6px">${I.check} Confirmada por Pl@ntNet y Gemini</span>` : `<span class="chip" style="margin-top:6px">${I.check} Identificada con ${esc(r.idSource)}</span>`) : ''}</div></div>
+    ${!r.corrected && (!r.idScore || r.idScore < 80 || r.agree === false) ? `<div class="confirm-card"><b>${s.photo2 ? 'Aún no es seguro del todo' : '¿La confirmamos?'}</b><span>${s.photo2 ? 'Prueba con otra foto de cerca, con buena luz, de una hoja por ambos lados o de su flor.' : 'Con una segunda foto de cerca de una hoja (o de su flor) la identificación suele subir por encima del 90 %.'}</span><button class="btn btn-dark btn-sm" data-confirm>${I.camera} ${s.photo2 ? 'Cambiar foto de cerca' : 'Agregar foto de cerca'}</button></div>` : ''}
     ${r.corrected ? `<div class="banner green">${I.check}<span>Especie corregida por ti.</span></div>` : r.confidence && r.confidence !== 'alta' ? `<div class="banner">${I.alert}<span>No estoy del todo seguro de la especie. Si no es, corrígela abajo.</span></div>` : ''}
     <div class="card-note small" style="margin:10px 0 12px">
       ${r.features ? `<p style="margin:0 0 10px"><b>Lo que reconocí:</b> ${esc(r.features)}</p>` : ''}
@@ -1023,6 +1069,14 @@ async function renderScanResult() {
     <p class="legal">Diagnóstico orientativo hecho por IA a partir de fotos. Si la mata empeora rápido, confírmalo en un vivero.${r.idSource ? '<br>La identificación de especies usa la API de reconocimiento de Pl@ntNet (my.plantnet.org).' : ''}</p>`);
 
   $view.querySelector('[data-new]').onclick = () => { state.scan = null; router(); };
+  const cf = $view.querySelector('[data-confirm]');
+  if (cf) cf.onclick = async () => {
+    const file = await pickPhoto(); if (!file) return;
+    s.photo2 = await savePhoto(file);
+    s.result = null; s.autoRun = true;
+    if (s.saved) s.plantId = s.saved;
+    router();
+  };
   $view.querySelectorAll('[data-alt]').forEach((b) => b.onclick = () => { const x = r.alternatives[Number(b.dataset.alt)]; correctSpecies(x.commonName, x.latin || ''); });
   $view.querySelector('[data-fix]').onclick = () => {
     sheet(`<h2>¿Qué mata es?</h2><p class="lead">Escribe el nombre que conozcas (común o científico). Brote actualiza la guía y el historial.</p>
@@ -1183,6 +1237,7 @@ async function viewFinder() {
     <h1 class="page-title">Encuentra tu mata</h1>
     <p class="page-sub">Filtra según tu espacio o pídele ideas al experto.</p>
     <div class="search">${I.search}<input class="input" id="fq" placeholder="Buscar entre ${species.length} matas…" value="${esc(f.q || '')}" autocomplete="off"></div>
+    ${qn || f.fav ? '' : await (async () => { const strip = await recoStrip(8); return strip ? `<div class="section-title" style="margin-top:8px"><h2 style="font-size:21px">Te podrían gustar</h2></div><p class="hint" style="margin:-6px 4px 10px">Según las matas que ya tienes.</p>${strip}` : ''; })()}
     ${qn ? '' : `<div class="tabs2"><button data-v="0" class="${!f.fav ? 'on' : ''}">Para mi espacio</button><button data-v="1" class="${f.fav ? 'on' : ''}">Favoritas</button></div>`}
     ${!f.fav && !qn ? `<div class="filters">
       <div class="frow"><span style="display:flex;gap:6px;align-items:center"><span style="width:20px">${I.sun}</span> Luz</span><select class="input" id="fl">${LIGHT_LEVELS.map((l, i) => `<option value="${i}" ${i === f.level ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
@@ -1313,7 +1368,7 @@ async function viewSettings() {
     <p class="page-sub">Brote es gratis y sin suscripción. Tus matas, fotos e historial viven solo en este celular.</p>
 
     <div class="section-title"><h2 style="font-size:20px">Escáner con IA</h2></div>
-    <div class="card-note small">✅ Activo y gratis, sin claves ni suscripción.<br>Hasta 50 escaneos y 100 preguntas al asistente por día.${us ? `<br><span class="muted">Hoy llevas ${us.used} de ${us.limit} escaneos.</span>` : ''}</div>
+    <div class="card-note small">✅ Activo y gratis, sin claves ni suscripción.<br>Hasta 100 escaneos y 100 preguntas al asistente por día.${us ? `<br><span class="muted">Hoy llevas ${us.used} de ${us.limit} escaneos.</span>` : ''}</div>
 
     <div class="section-title"><h2 style="font-size:20px">Copia de seguridad</h2></div>
     <div class="card-note"><p class="small" style="margin:0 0 12px">Guarda un archivo con tus ${plural(n, 'mata', 'matas')}, fotos e historial. Sirve para pasarlas a otro celular o por si borras la app.</p>
