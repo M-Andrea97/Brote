@@ -1220,9 +1220,11 @@ function markedPhoto(url, findings, cls = '') {
   return `<div class="marked ${cls}"><img src="${url}" alt="">${marks.map(({ f, i }) => {
     const [y0, x0, y1, x1] = f.box.map((n) => n / 10);
     const cx = (x0 + x1) / 2;
-    const above = y0 > 16;
+    // La flecha va encima del recuadro; si no cabe, debajo; si tampoco, dentro apuntando hacia abajo.
+    const pos = y0 >= 14 ? 'up' : y1 <= 86 ? 'down' : 'inside';
+    const top = pos === 'up' ? y0 : pos === 'down' ? y1 : y0 + 1;
     return `<span class="mk-box" style="top:${y0}%;left:${x0}%;width:${x1 - x0}%;height:${y1 - y0}%"></span>
-      <span class="mk-pin ${above ? 'up' : 'down'}" style="left:${Math.min(92, Math.max(8, cx))}%;top:${above ? y0 : y1}%"><b>${i + 1}</b><svg viewBox="0 0 24 30" aria-hidden="true"><path d="M12 2v22M5 17l7 8 7-8" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
+      <span class="mk-pin ${pos}" style="left:${Math.min(92, Math.max(8, cx))}%;top:${top}%"><b>${i + 1}</b><svg viewBox="0 0 24 30" aria-hidden="true"><path d="M12 2v22M5 17l7 8 7-8" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
   }).join('')}</div>`;
 }
 
