@@ -71,7 +71,7 @@ async function geminiModels(env) {
   }
 }
 
-async function gemini(env, system, messages, wantJSON) {
+async function gemini(env, system, messages, wantJSON, log = []) {
   const contents = messages.map((m) => {
     const parts = [];
     for (const img of m.images || (m.image ? [m.image] : [])) parts.push({ inline_data: { mime_type: 'image/jpeg', data: img } });
@@ -87,8 +87,10 @@ async function gemini(env, system, messages, wantJSON) {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_KEY },
       body: JSON.stringify({ ...body, generationConfig: { ...body.generationConfig, maxOutputTokens: 2048, ...extra } }),
     });
+    let t0 = Date.now();
     let res = await call(think);
-    if (res.status === 400) res = await call({}); // el modelo no acepta ese ajuste
+    log.push(`${model}:${res.status}:${Date.now() - t0}`);
+    if (res.status === 400) { t0 = Date.now(); res = await call({}); log.push(`${model}-sin:${res.status}:${Date.now() - t0}`); }
     if (!res.ok) continue; // 404 modelo, 429 cupo, etc. → siguiente
     const data = await res.json();
     const text = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
@@ -189,11 +191,12 @@ export async function onRequestPost({ request, env }) {
   }
 
   const wantJSON = !!body.json;
-  let out = env.GEMINI_KEY ? await gemini(env, system, messages, wantJSON) : null;
+  const log = [];
+  let out = env.GEMINI_KEY ? await gemini(env, system, messages, wantJSON, log) : null;
   if (!out) out = await cloudflare(env, system, messages, kind === 'scan' ? 1600 : 900);
   if (out?.quota) return json({ error: 'Brote ya usó todo su cupo gratuito de hoy. Vuelve a intentar mañana.' }, 429);
   if (!out) return json({ error: 'No se pudo analizar ahora. Intenta de nuevo en un momento.' }, 502);
-  return json({ text: out.text, model: out.model, plantnet: pn ? pn.results : null, used: lim.used, limit: LIMITS[kind] });
+  return json({ text: out.text, model: out.model, log, plantnet: pn ? pn.results : null, used: lim.used, limit: LIMITS[kind] });
 }
 
 export function onRequestGet({ env }) {
