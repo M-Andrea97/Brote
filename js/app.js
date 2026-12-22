@@ -398,7 +398,7 @@ async function viewGarden() {
     if (due.length) {
       const names = [...new Set(due.map((t) => t.plant.id))].length;
       heroTitle = `Hoy toca cuidar ${plural(names, 'mata', 'matas')}`;
-      heroTasks = `<div class="hero-tasks">${due.slice(0, 3).map((t) => `<span>${t.kind === 'water' ? '💧' : '🌱'} ${TASK_TEXT[t.kind]} ${esc(t.plant.name)}</span>`).join('')}${due.length > 3 ? `<span>y ${due.length - 3} más…</span>` : ''}</div>`;
+      heroTasks = `<div class="hero-tasks">${due.slice(0, 3).map((t) => `<a href="#/mata/${t.plant.id}">${t.kind === 'water' ? '💧' : '🌱'} ${TASK_TEXT[t.kind]} ${esc(t.plant.name)} →</a>`).join('')}${due.length > 3 ? `<span>y ${due.length - 3} más…</span>` : ''}</div>`;
     } else {
       heroTitle = 'Todo al día en tu jardín';
     }
@@ -418,14 +418,16 @@ async function viewGarden() {
 
   const connected = await isConnected();
   const empty = !list.length;
-  let sick = 0;
-  for (const p of list) { const sc = await lastScan(p.id); if (sc && statusCls(sc.data?.status) !== 'ok') sick++; }
+  const sickList = [];
+  for (const p of list) { const sc = await lastScan(p.id); if (sc && statusCls(sc.data?.status) !== 'ok') sickList.push({ p, cls: statusCls(sc.data?.status) }); }
+  sickList.sort((a, b) => (a.cls === 'danger' ? 0 : 1) - (b.cls === 'danger' ? 0 : 1));
+  const sick = sickList.length;
   const leafRecent = (await db.all('events')).some((e) => e.type === 'leaf' && Date.now() - e.date < 3 * 86400000);
   const mood = empty ? 'happy' : leafRecent ? 'party' : sick ? 'worried' : due.length ? 'thirsty' : 'happy';
   const PHR = {
     happy: empty ? ['¡Hola! Soy Brote. Te ayudo a cuidar tus matas.', 'Empecemos: escanea tu primera mata.'] : ['Tus matas están felices contigo.', 'Así se ve un jardín bien cuidado.', 'Hoy no toca nada. Disfrútalas 🌿'],
     thirsty: ['Alguien tiene sed por aquí 💧', 'Tus matas te están esperando.', 'Un traguito de agua y quedan felices.'],
-    worried: [`${plural(sick, 'mata necesita', 'matas necesitan')} un poquito de atención.`, 'Revisemos juntos cómo está.'],
+    worried: [sick === 1 ? `${sickList[0].p.name} necesita un poquito de atención. Toca para verla.` : `${sick} matas necesitan un poquito de atención. Toca para ver la primera.`],
     party: ['¡Hojas nuevas! Lo estás haciendo increíble 🎉', 'Tu jardín está creciendo contigo.'],
   }[mood];
   const phrase = PHR[new Date().getDate() % PHR.length];
@@ -436,8 +438,9 @@ async function viewGarden() {
       <div class="hero-date">${I.cal} ${todayLabel()}</div>
       <h1>${heroTitle}</h1>
       ${empty ? '<p class="hero-lead">Identifica tus matas y descubre cómo cuidarlas con recomendaciones personalizadas.</p>' : heroTasks}
+      ${sick > 1 ? `<div class="hero-sick">${sickList.slice(0, 4).map((x) => `<a class="${x.cls}" href="#/mata/${x.p.id}">${x.cls === 'danger' ? '🚨' : '⚠️'} ${esc(x.p.name)}</a>`).join('')}</div>` : ''}
       <a class="btn btn-dark" href="#/escanear">${I.scan} ${empty ? 'Escanear mi primera mata' : 'Escanear'}</a>
-      <div class="hero-mascot">${mascot(mood)}<span class="bubble">${esc(phrase)}</span></div>
+      <div class="hero-mascot">${mascot(mood)}${mood === 'worried' ? `<a class="bubble bubble-link" href="#/mata/${sickList[0].p.id}">${esc(phrase)} →</a>` : `<span class="bubble">${esc(phrase)}</span>`}</div>
     </section>
     ${installHint()}
     ${empty ? `
