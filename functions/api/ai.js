@@ -71,7 +71,7 @@ async function geminiModels(env) {
   }
 }
 
-async function gemini(env, system, messages, wantJSON, log = []) {
+async function gemini(env, system, messages, wantJSON, log = [], level = 'low') {
   const contents = messages.map((m) => {
     const parts = [];
     for (const img of m.images || (m.image ? [m.image] : [])) parts.push({ inline_data: { mime_type: 'image/jpeg', data: img } });
@@ -82,7 +82,7 @@ async function gemini(env, system, messages, wantJSON, log = []) {
   if (system) body.systemInstruction = { parts: [{ text: system }] };
   for (const model of await geminiModels(env)) {
     // Razonamiento corto: responde mucho más rápido sin perder calidad en este tipo de tarea.
-    const think = /gemini-2\./.test(model) ? { thinkingConfig: { thinkingBudget: 1024 } } : { thinkingConfig: { thinkingLevel: 'low' } };
+    const think = /gemini-2\./.test(model) ? { thinkingConfig: { thinkingBudget: level === 'minimal' ? 0 : 1024 } } : { thinkingConfig: { thinkingLevel: level } };
     const call = (extra) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_KEY },
       body: JSON.stringify({ ...body, generationConfig: { ...body.generationConfig, maxOutputTokens: 2048, ...extra } }),
@@ -192,7 +192,8 @@ export async function onRequestPost({ request, env }) {
 
   const wantJSON = !!body.json;
   const log = [];
-  let out = env.GEMINI_KEY ? await gemini(env, system, messages, wantJSON, log) : null;
+  const level = ['minimal', 'low', 'medium'].includes(body.think) ? body.think : (kind === 'scan' ? 'low' : 'minimal');
+  let out = env.GEMINI_KEY ? await gemini(env, system, messages, wantJSON, log, level) : null;
   if (!out) out = await cloudflare(env, system, messages, kind === 'scan' ? 1600 : 900);
   if (out?.quota) return json({ error: 'Brote ya usó todo su cupo gratuito de hoy. Vuelve a intentar mañana.' }, 429);
   if (!out) return json({ error: 'No se pudo analizar ahora. Intenta de nuevo en un momento.' }, 502);
