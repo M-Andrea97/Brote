@@ -229,7 +229,7 @@ async function speciesImg(sp) {
 }
 
 // ---------------- Fotos de referencia (Wikipedia) ----------------
-const WIKI_KEY = 'wikiFotos';
+const WIKI_KEY = 'wikiFotos2';
 let wikiCache = {};
 try { wikiCache = JSON.parse(localStorage.getItem(WIKI_KEY) || '{}'); } catch (e) { wikiCache = {}; }
 async function wikiPhoto(latin) {
@@ -243,7 +243,7 @@ async function wikiPhoto(latin) {
       if (!res.ok) continue;
       const d = await res.json();
       const src = d.thumbnail?.source || d.originalimage?.source;
-      if (src) { url = src.replace(/\/(\d+)px-/, '/480px-'); break; }
+      if (src) { url = src; break; }
     } catch (e) { /* sin internet */ return null; }
   }
   wikiCache[name] = url;
@@ -259,7 +259,9 @@ function hydrateWiki(root = $view) {
     const img = new Image();
     img.alt = ''; img.loading = 'lazy'; img.referrerPolicy = 'no-referrer';
     img.onload = () => { el.innerHTML = ''; el.appendChild(img); el.classList.add('has-photo'); };
-    img.src = url;
+    const big = /\/\d+px-/.test(url) ? url.replace(/\/\d+px-/, '/500px-') : url;
+    img.onerror = () => { if (img.src !== url) img.src = url; };
+    img.src = big;
   });
 }
 
