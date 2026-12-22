@@ -345,3 +345,10 @@ select.input { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://ww
 .cu-thumb button { position: absolute; top: 3px; right: 3px; width: 22px; height: 22px; border-radius: 50%; border: 0; background: rgba(0,0,0,.55); color: #fff; font-size: 11px; cursor: pointer; }
 .cu-txt { display: grid; gap: 2px; font-size: 14px; }
 .cu-txt span { color: var(--muted); font-size: 13px; line-height: 1.35; }
+
+.wimg { width: 100%; height: 100%; }
+.wimg img, .wimg svg { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cover .wimg { position: absolute; inset: 0; }
+.finding.rec .wimg { height: 170px; border-radius: 16px; overflow: hidden; margin-bottom: 12px; background: var(--sky); }
+.wiki-credit { display: none; }
+.cover:has(.wimg.has-photo) + .wiki-credit { display: block; }

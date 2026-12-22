@@ -225,7 +225,42 @@ async function plantImg(p) {
 async function speciesImg(sp) {
   const mine = (await plants()).find((p) => p.speciesId === sp.id && p.photoId);
   if (mine) return `<img src="${await photoURL(mine.photoId)}" alt="">`;
-  return plantArt(sp.style, hashCode(sp.id));
+  return sp.latin ? wikiSlot(sp.latin, sp.style, hashCode(sp.id)) : plantArt(sp.style, hashCode(sp.id));
+}
+
+// ---------------- Fotos de referencia (Wikipedia) ----------------
+const WIKI_KEY = 'wikiFotos';
+let wikiCache = {};
+try { wikiCache = JSON.parse(localStorage.getItem(WIKI_KEY) || '{}'); } catch (e) { wikiCache = {}; }
+async function wikiPhoto(latin) {
+  const name = (latin || '').trim();
+  if (!name) return null;
+  if (name in wikiCache) return wikiCache[name];
+  let url = null;
+  for (const lang of ['en', 'es']) {
+    try {
+      const res = await fetch(`https://${lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(name.replace(/ /g, '_'))}`);
+      if (!res.ok) continue;
+      const d = await res.json();
+      const src = d.thumbnail?.source || d.originalimage?.source;
+      if (src) { url = src.replace(/\/(\d+)px-/, '/480px-'); break; }
+    } catch (e) { /* sin internet */ return null; }
+  }
+  wikiCache[name] = url;
+  try { localStorage.setItem(WIKI_KEY, JSON.stringify(wikiCache)); } catch (e) { /* */ }
+  return url;
+}
+const wikiSlot = (latin, style, seed) => `<div class="wimg" data-latin="${esc(latin || '')}">${plantArt(style, seed)}</div>`;
+function hydrateWiki(root = $view) {
+  root.querySelectorAll('.wimg[data-latin]:not([data-done])').forEach(async (el) => {
+    el.dataset.done = '1';
+    const url = await wikiPhoto(el.dataset.latin);
+    if (!url) return;
+    const img = new Image();
+    img.alt = ''; img.loading = 'lazy'; img.referrerPolicy = 'no-referrer';
+    img.onload = () => { el.innerHTML = ''; el.appendChild(img); el.classList.add('has-photo'); };
+    img.src = url;
+  });
 }
 
 // ---------------- Router ----------------
@@ -265,6 +300,7 @@ async function router() {
 
 function render(html) {
   $view.innerHTML = html;
+  setTimeout(() => hydrateWiki($view), 0);
   $view.style.animation = 'none'; void $view.offsetWidth; $view.style.animation = '';
 }
 
@@ -1024,6 +1060,7 @@ async function viewGuides() {
     for (const s of items) html += await guideCard(s, counts[s.id], favs.has(s.id));
     $view.querySelector('#g-list').innerHTML = html || `<div class="empty"><h3>${state.guideTab === 'mine' ? 'Aún no tienes especies' : 'Sin resultados'}</h3><p>${state.guideTab === 'mine' ? 'Cuando agregues o escanees matas, sus guías aparecen aquí.' : 'Prueba con otro nombre o escanea la mata para crear su guía.'}</p></div>`;
     wireHearts($view, favs);
+    hydrateWiki($view);
   };
   $view.querySelectorAll('[data-t]').forEach((b) => b.onclick = () => { state.guideTab = b.dataset.t; viewGuides(); });
   $view.querySelector('#g-q').oninput = draw;
@@ -1057,6 +1094,7 @@ async function viewGuide(q, id) {
 
   render(`${backBar('#/guias', `<button class="heart ${favs.has(id) ? 'on' : ''}" data-fav="${id}" aria-label="Favorita">${I.heart}</button>`)}
     <div class="cover" style="aspect-ratio:16/11">${await speciesImg(sp)}</div>
+    <p class="hint wiki-credit" style="margin:6px 4px 0">Foto de referencia: Wikipedia / Wikimedia Commons</p>
     <div class="detail-head"><h1>${esc(sp.name)}</h1><p><i>${esc(sp.latin)}</i></p></div>
     <div class="tags" style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 14px">${sp.easy ? '<span class="chip ok">Fácil de cuidar</span>' : '<span class="chip">Requiere atención</span>'}<span class="chip">${esc(sp.style)}</span>${(sp.levels || []).map((l) => `<span class="chip">${I.sun} ${LIGHT_LEVELS[l]}</span>`).join('')}${sp.toxic ? '<span class="chip warn">Tóxica para mascotas</span>' : '<span class="chip ok">Segura con mascotas</span>'}</div>
     ${sp.detail ? `<p style="line-height:1.55;margin:0 0 16px">${esc(sp.detail)}</p>` : ''}
@@ -1108,7 +1146,8 @@ async function viewFinder() {
     e.currentTarget.setAttribute('disabled', ''); out.innerHTML = '<p class="hint" style="margin-top:10px">Pensando…</p>';
     try {
       const r = await recommend(desc);
-      out.innerHTML = `<div style="margin-top:12px">${(r.items || []).map((x) => `<div class="finding"><h3>${esc(cap(x.commonName))} <span class="muted small"><i>${esc(x.latin)}</i></span></h3><div class="ev">${esc(x.why)}</div><div class="ac">${I.water}<span>${esc(x.care)}</span></div><div class="tags" style="display:flex;gap:6px;margin-top:8px">${x.easy ? '<span class="chip ok">Fácil</span>' : ''}${x.toxic ? '<span class="chip warn">Tóxica mascotas</span>' : '<span class="chip ok">Segura con mascotas</span>'}</div></div>`).join('')}</div>`;
+      out.innerHTML = `<div style="margin-top:12px">${(r.items || []).map((x) => `<div class="finding rec">${wikiSlot(x.latin, 'De piso', hashCode(x.latin || x.commonName || ''))}<h3>${esc(cap(x.commonName))} <span class="muted small"><i>${esc(x.latin)}</i></span></h3><div class="ev">${esc(x.why)}</div><div class="ac">${I.water}<span>${esc(x.care)}</span></div><div class="tags" style="display:flex;gap:6px;margin-top:8px">${x.easy ? '<span class="chip ok">Fácil</span>' : ''}${x.toxic ? '<span class="chip warn">Tóxica mascotas</span>' : '<span class="chip ok">Segura con mascotas</span>'}</div></div>`).join('')}</div>`;
+      hydrateWiki(out);
     } catch (err) { out.innerHTML = `<p class="hint" style="margin-top:10px">${esc(err.message)}</p>`; }
     $view.querySelector('[data-rec]')?.removeAttribute('disabled');
   };
