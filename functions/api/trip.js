@@ -32,7 +32,12 @@ export async function onRequestPost({ request, env }) {
     const data = JSON.parse(row.data); const done = JSON.parse(row.done);
     const key = clean(body.key, 120);
     if (!data.items.some((it) => it.key === key)) return json({ error: 'Tarea no encontrada' }, 400);
-    if (body.done) done[key] = Date.now(); else delete done[key];
+    if (body.done) {
+      const photo = /^[A-Za-z0-9+/=]+$/.test(body.photo || '') && String(body.photo).length < 80000 ? body.photo : null;
+      const prev = done[key] && typeof done[key] === 'object' ? done[key] : {};
+      const nPhotos = Object.values(done).filter((v) => v && v.photo).length;
+      done[key] = { t: Date.now(), photo: photo && nPhotos < 25 ? photo : prev.photo || null, note: String(body.note || prev.note || '').slice(0, 200) };
+    } else delete done[key];
     await env.DB.prepare('UPDATE trips SET done = ? WHERE id = ?').bind(JSON.stringify(done), body.id).run();
     return json({ ok: true, done });
   }
@@ -44,7 +49,12 @@ export async function onRequestPost({ request, env }) {
     key: clean(it.key, 120), pid: clean(it.pid, 60), plant: clean(it.plant, 60), place: clean(it.place, 40), date: Number(it.date) || 0, tip: clean(it.tip, 160),
   }));
   const id = rand(10);
-  const data = { from, to, note: clean(body.note, 200), items };
+  const plants = (Array.isArray(body.plants) ? body.plants : []).slice(0, 60).map((p) => ({
+    pid: clean(p.pid, 60), name: clean(p.name, 60), place: clean(p.place, 60), tip: clean(p.tip, 200), sun: clean(p.sun, 120),
+    img: /^[A-Za-z0-9+/=]+$/.test(p.img || '') && String(p.img).length < 40000 ? p.img : '',
+  }));
+  const data = { from, to, note: clean(body.note, 200), owner: clean(body.owner, 40), items, plants };
+  if (JSON.stringify(data).length > 900000) return json({ error: 'El plan es muy grande. Prueba con menos matas.' }, 400);
   await env.DB.prepare('DELETE FROM trips WHERE expires < ?').bind(Date.now()).run();
   await env.DB.prepare('INSERT INTO trips (id, data, done, expires) VALUES (?, ?, ?, ?)').bind(id, JSON.stringify(data), '{}', to + 3 * 864e5).run();
   return json({ id });

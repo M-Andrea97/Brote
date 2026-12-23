@@ -10,6 +10,7 @@ export const PLACES = [
   ['exterior', 'Jardín exterior'],
 ];
 export const isOutside = (p) => p && (p.place === 'balcon' || p.place === 'exterior');
+export const getsRain = (p) => isOutside(p) && p.rain !== 'no';
 
 // Deduce el tipo de lugar a partir de lo que la persona escribió en "¿Dónde está?".
 export function guessPlace(location = '') {
@@ -73,9 +74,9 @@ export function sky(w) {
 }
 
 // Último día con lluvia fuerte (≥ 5 mm) en los últimos 3 días: para matas de afuera cuenta como riego.
-export function lastRain(w) {
+export function lastRain(w, min = 5) {
   if (!w) return null;
-  for (let i = w.today; i >= 0; i--) if (w.days[i] && w.days[i].rain >= 5) return new Date(w.days[i].date + 'T12:00:00').getTime();
+  for (let i = w.today; i >= 0; i--) if (w.days[i] && w.days[i].rain >= min) return new Date(w.days[i].date + 'T12:00:00').getTime();
   return null;
 }
 
@@ -85,9 +86,9 @@ export function adviceFor(p, w, spName = 'tu mata') {
   const t = w.days[w.today] || {}; const y = w.days[w.today - 1] || {};
   const name = spName.toLowerCase();
   if (isOutside(p)) {
-    if ((y.rain || 0) + (t.rain || 0) >= 5) return { icon: '🌧️', text: `Llovió en ${w.city} (${Math.round((y.rain || 0) + (t.rain || 0))} mm): no hace falta regar ${name} hoy.` };
+    if (p.rain !== 'no' && (y.rain || 0) + (t.rain || 0) >= 5) return { icon: '🌧️', text: `Llovió en ${w.city} (${Math.round((y.rain || 0) + (t.rain || 0))} mm): no hace falta regar ${name} hoy.` };
     const next = w.days[w.today + 1] || {};
-    if ((next.rain || 0) >= 5) return { icon: '🌦️', text: `Mañana se espera lluvia en ${w.city}. Si la tierra no está seca, espera.` };
+    if (p.rain !== 'no' && (next.rain || 0) >= 5) return { icon: '🌦️', text: `Mañana se espera lluvia en ${w.city}. Si la tierra no está seca, espera.` };
     if ((t.tmax || 0) >= 28) return { icon: '🔥', text: `Hace calor en ${w.city} (${Math.round(t.tmax)}°). Revisa la tierra: puede secarse antes.` };
     if ((t.tmin ?? 10) <= 4) return { icon: '🥶', text: `Noche fría en ${w.city} (${Math.round(t.tmin)}°). Si es delicada, entra la maceta o cúbrela.` };
   }

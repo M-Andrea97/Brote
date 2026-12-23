@@ -36,21 +36,22 @@ export async function seedShowcase({ db, uid, savePhoto, onProgress = () => {} }
   };
   const ev = (plantId, type, date, extra = {}) => db.put('events', { id: uid(), plantId, type, date, ...extra });
 
+  const monthsAgo = (m) => { const d = new Date(); d.setMonth(d.getMonth() - m); d.setHours(10, 0, 0, 0); return d.getTime(); };
   const plants = [
     { key: 'mona', name: 'Mona', speciesId: 'monstera-deliciosa', latin: 'Monstera deliciosa', location: 'Sala', place: 'interior', light: 2, created: day(210), water: 8, lastWatered: day(3), feed: 30, lastFed: day(12), photos: 4 },
-    { key: 'lulu', name: 'Lulú', speciesId: 'epipremnum-aureum', latin: 'Epipremnum aureum', location: 'Repisa del estudio', place: 'interior', light: 1, created: day(150), water: 7, lastWatered: day(7), feed: 30, lastFed: day(25), photos: 2 },
-    { key: 'orqui', name: 'Orqui', speciesId: 'phalaenopsis-amabilis', latin: 'Phalaenopsis', location: 'Ventana del cuarto', place: 'interior', light: 2, created: day(95), water: 7, lastWatered: day(2), feed: 21, lastFed: day(8), photos: 2 },
-    { key: 'sabi', name: 'Sabi', speciesId: 'aloe-vera', latin: 'Aloe vera', location: 'Balcón', place: 'balcon', light: 3, created: day(380), water: 21, lastWatered: day(9), feed: 60, lastFed: day(30), photos: 1 },
-    { key: 'rayas', name: 'Rayas', speciesId: 'dracaena-trifasciata', latin: 'Dracaena trifasciata', location: 'Dormitorio', place: 'interior', light: 1, created: day(60), water: 14, lastWatered: day(5), feed: 60, lastFed: day(40), photos: 1 },
+    { key: 'lulu', name: 'Lulú', speciesId: 'epipremnum-aureum', latin: 'Epipremnum aureum', location: 'Estudio', place: 'interior', light: 1, created: monthsAgo(5), water: 7, lastWatered: day(7), feed: 30, lastFed: day(25), photos: 2 },
+    { key: 'orqui', name: 'Orqui', speciesId: 'phalaenopsis-amabilis', latin: 'Phalaenopsis', location: 'Habitación', place: 'interior', light: 2, created: day(95), water: 7, lastWatered: day(2), feed: 21, lastFed: day(8), photos: 2 },
+    { key: 'sabi', name: 'Sabi', speciesId: 'aloe-vera', latin: 'Aloe vera', location: 'Balcón', place: 'balcon', rain: 'si', light: 3, created: day(380), water: 21, lastWatered: day(9), feed: 60, lastFed: day(30), photos: 1 },
+    { key: 'rayas', name: 'Rayas', speciesId: 'dracaena-trifasciata', latin: 'Dracaena trifasciata', location: 'Habitación', place: 'interior', light: 1, created: day(60), water: 14, lastWatered: day(5), feed: 60, lastFed: day(40), photos: 1 },
     { key: 'cala', name: 'Cala', speciesId: 'goeppertia-orbifolia', latin: 'Goeppertia orbifolia', location: 'Estudio', place: 'interior', light: 1, created: day(45), water: 5, lastWatered: day(1), feed: 30, lastFed: day(15), photos: 2 },
-    { key: 'heli', name: 'Helechito', speciesId: 'nephrolepis-exaltata', latin: 'Nephrolepis exaltata', location: 'Balcón', place: 'balcon', light: 2, created: day(120), water: 4, lastWatered: day(4), feed: 30, lastFed: day(20), photos: 1 },
+    { key: 'heli', name: 'Helechito', speciesId: 'nephrolepis-exaltata', latin: 'Nephrolepis exaltata', location: 'Balcón', place: 'balcon', rain: 'no', light: 2, created: day(120), water: 4, lastWatered: day(4), feed: 30, lastFed: day(20), photos: 1 },
   ];
   const ids = {};
   let step = 0; const total = plants.length + 5;
   for (const d of plants) {
     onProgress(++step / total, `Preparando a ${d.name}…`);
     const ph = await photosFor(d.latin, d.photos);
-    const p = { id: uid(), name: d.name, speciesId: d.speciesId, location: d.location, place: d.place, light: d.light, waterEvery: d.water, feedEvery: d.feed, lastWatered: d.lastWatered, lastFed: d.lastFed, created: d.created, notes: '', photoId: ph[ph.length - 1] || null };
+    const p = { id: uid(), name: d.name, speciesId: d.speciesId, location: d.location, place: d.place, rain: d.rain, drainage: 'si', pot: d.key === 'sabi' ? 'barro' : 'plastico', fav: d.key === 'mona' || d.key === 'orqui', light: d.light, waterEvery: d.water, feedEvery: d.feed, lastWatered: d.lastWatered, lastFed: d.lastFed, created: d.created, notes: '', photoId: ph[ph.length - 1] || null };
     ids[d.key] = p.id;
     await db.put('plants', p);
     await ev(p.id, 'created', d.created);
@@ -77,6 +78,16 @@ export async function seedShowcase({ db, uid, savePhoto, onProgress = () => {} }
   ];
   await db.put('plants', mona);
 
+  // Mi vivero: los hijitos de Mona
+  const kid = (name, method, ago, status, destiny, hist = []) => db.put('cuttings', { id: uid(), parentId: ids.mona, speciesId: 'monstera-deliciosa', name, method, start: day(ago), status, destiny, history: hist, lastCheck: day(Math.min(ago, 3)) });
+  await kid('Monita', 'agua', 18, 'raices', 'Me la quedo');
+  await kid('Mona Jr.', 'tierra', 70, 'plantado', '');
+  await kid('Monstruita', 'agua', 110, 'regalado', 'Regalo para mi mamá', [{ status: 'regalado', date: day(40) }]);
+  await kid('Lunita', 'agua', 95, 'regalado', 'Para Caro, por su cumpleaños', [{ status: 'regalado', date: day(25) }]);
+  // Tareas de la agenda
+  const r0 = await db.get('plants', ids.rayas); r0.todos = [{ id: uid(), kind: 'trasplante', date: day(-3), note: 'Pasarla a una maceta un poco más grande', done: null }]; await db.put('plants', r0);
+  const m0 = await db.get('plants', ids.mona); m0.todos = [{ id: uid(), kind: 'poda', date: day(-6), note: 'Quitar la hoja de abajo que está vieja', done: null }]; await db.put('plants', m0);
+  await ev(ids.heli, 'check', day(1), { note: 'La tierra seguía húmeda.' });
   // Orqui floreció
   await ev(ids.orqui, 'flower', day(10), { note: '¡Su primera flor contigo!' });
   await ev(ids.orqui, 'leaf', day(40), { note: 'Hoja nueva contigo.' });
@@ -94,17 +105,17 @@ export async function seedShowcase({ db, uid, savePhoto, onProgress = () => {} }
 
   // Álbum de exploración
   const finds = [
-    ['Frailejón', 'Espeletia grandiflora', 'Páramo de Sumapaz', 'Cubierto de neblina, junto a la laguna.', 75],
-    ['Palma de cera', 'Ceroxylon quindiuense', 'Valle de Cocora', 'Altísimas. El árbol nacional.', 48],
-    ['Heliconia', 'Heliconia rostrata', 'Minca, Sierra Nevada', 'Colgaba sobre el camino a la cascada.', 30],
-    ['Orquídea de mayo', 'Cattleya trianae', 'Jardín Botánico de Bogotá', 'La flor nacional, en el invernadero.', 14],
-    ['Siete cueros', 'Tibouchina lepidota', 'Sendero La Vieja, Bogotá', 'Flores moradas por todo el sendero.', 3],
+    ['Frailejón', 'Espeletia grandiflora', 'Páramo de Sumapaz', 'Cubierto de neblina, junto a la laguna.', 75, 'Asteraceae', [4.28, -74.2, 'Sumapaz', 'Bogotá D.C.']],
+    ['Palma de cera', 'Ceroxylon quindiuense', 'Valle de Cocora', 'Altísimas. El árbol nacional.', 48, 'Arecaceae', [4.64, -75.49, 'Salento', 'Quindío']],
+    ['Heliconia', 'Heliconia rostrata', 'Minca, Sierra Nevada', 'Colgaba sobre el camino a la cascada.', 30, 'Heliconiaceae', [11.14, -74.12, 'Minca', 'Magdalena']],
+    ['Orquídea de mayo', 'Cattleya trianae', 'Jardín Botánico de Bogotá', 'La flor nacional, en el invernadero.', 14, 'Orchidaceae', [4.67, -74.1, 'Bogotá', 'Bogotá D.C.']],
+    ['Siete cueros', 'Tibouchina lepidota', 'Sendero La Vieja, Bogotá', 'Flores moradas por todo el sendero.', 3, 'Melastomataceae', [4.64, -74.05, 'Bogotá', 'Bogotá D.C.']],
   ];
-  for (const [name, latin, place, note, ago] of finds) {
+  for (const [name, latin, place, note, ago, family, g] of finds) {
     onProgress(++step / total, `Guardando hallazgos: ${name}…`);
     const ph = await photosFor(latin, 1);
     if (!ph.length) continue;
-    await db.put('sightings', { id: uid(), photoId: ph[0], date: day(ago), place, note, commonName: name, latin, score: 70 + Math.round(Math.random() * 25) });
+    await db.put('sightings', { id: uid(), photoId: ph[0], date: day(ago), place, note, commonName: name, latin, family, geo: { lat: g[0], lon: g[1], city: g[2], admin: g[3], country: 'Colombia' }, geoTried: true, score: 70 + Math.round(Math.random() * 25) });
   }
 
   // Hogar, ciudad, recordatorios y lista de deseos
@@ -114,5 +125,5 @@ export async function seedShowcase({ db, uid, savePhoto, onProgress = () => {} }
   await db.set('favorites', ['ficus-lyrata', 'anthurium-andraeanum', 'chamaedorea-elegans']);
   await db.set('achSeen', ['first', 'month', 'five', 'flower', 'hunter', 'year']);
   await db.set('lastOpen', now);
-  await db.set('demoSeeded', 2);
+  await db.set('demoSeeded', 3);
 }

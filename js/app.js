@@ -48,8 +48,9 @@ function relDays(ts) {
 }
 
 function dueLabel(days) {
-  if (days < 0) return { text: days === -1 ? 'Atrasado 1 día' : `Atrasado ${-days} días`, cls: 'danger' };
-  if (days === 0) return { text: 'Hoy', cls: 'warn' };
+  // Tono acompañante: "revisar" en vez de "atrasado".
+  if (days < 0) return days >= -2 ? { text: 'Revisar hoy', cls: 'warn' } : { text: `Pendiente hace ${-days} días`, cls: 'danger' };
+  if (days === 0) return { text: 'Revisar hoy', cls: 'warn' };
   if (days === 1) return { text: 'Mañana', cls: '' };
   return { text: `En ${days} días`, cls: '' };
 }
@@ -201,9 +202,11 @@ function nextDue(p, kind) {
   if (!every) return null;
   let base = kind === 'water' ? p.lastWatered : (p.lastFed || p.created);
   // Matas de balcón o exterior: una lluvia fuerte cuenta como riego.
-  if (kind === 'water' && isOutside(p)) { const r = lastRain(wxCached()); if (r && (!base || r > base)) base = r; }
-  if (!base) return startOfDay();
-  return startOfDay(base) + every * DAY;
+  // Solo si recibe la lluvia directamente (un balcón cubierto no cuenta).
+  if (kind === 'water' && isOutside(p) && p.rain !== 'no') { const r = lastRain(wxCached(), p.rain === 'aveces' ? 10 : 5); if (r && (!base || r > base)) base = r; }
+  let due = base ? startOfDay(base) + every * DAY : startOfDay();
+  if (kind === 'water' && p.snoozeWater && p.snoozeWater > due) due = startOfDay(p.snoozeWater);
+  return due;
 }
 
 async function tasks(horizon = 0) {
@@ -226,21 +229,70 @@ async function lastScan(plantId) {
 
 async function logCare(plant, kind, when = Date.now()) {
   const p = await db.get('plants', plant.id);
-  if (kind === 'water') p.lastWatered = when;
+  if (kind === 'water') { p.lastWatered = when; p.snoozeWater = null; }
   if (kind === 'feed') p.lastFed = when;
   await db.put('plants', p);
   await db.put('events', { id: uid(), plantId: p.id, type: kind, date: when });
   updateBadge();
   if (when > Date.now() - 60000) cheer(kind === 'water' ? ['¡Qué buena mano!', '¡Gracias por el agüita!', '¡Bien hecho!'][Math.floor(Math.random() * 3)] : '¡Bien alimentada!');
+  if (kind === 'water') await learnDrying(p);
   return p;
 }
 
+// Brote aprende cuánto tarda en secarse la tierra de cada mata en tu casa (riegos + revisiones "aún húmeda").
+async function learnDrying(p) {
+  const ws = (await db.eventsFor(p.id)).filter((e) => e.type === 'water').map((e) => e.date).sort((a, b) => a - b);
+  if (ws.length < 4) return;
+  const gaps = ws.slice(-5).map((t, i, a) => (i ? (t - a[i - 1]) / DAY : null)).filter((g) => g && g > 0.5 && g < 60);
+  if (gaps.length < 3) return;
+  const avg = Math.round(gaps.reduce((x, y) => x + y, 0) / gaps.length);
+  const pl = await db.get('plants', p.id);
+  pl.learnedEvery = Math.abs(avg - pl.waterEvery) >= 2 ? avg : null;
+  await db.put('plants', pl);
+}
+
+// ¿Cómo encontraste la tierra?
+async function soilSheet(plant, done) {
+  const p = await db.get('plants', plant.id);
+  const sp = await speciesById(p.speciesId);
+  const since = p.lastWatered ? Math.floor((Date.now() - p.lastWatered) / DAY) : null;
+  sheet(`<div class="soil-img">${await plantImg(p)}</div>
+    <h2 class="center">🌿 Revisemos a ${esc(p.name)}</h2>
+    <p class="lead center">${since !== null ? `Han pasado ${plural(since, 'día', 'días')} desde su último riego. ` : ''}¿Cómo está la tierra?</p>
+    <p class="hint center" style="margin:-6px 0 14px">Mete un dedo 2–3 cm en la tierra para saberlo.</p>
+    <div class="soil-opts">
+      <button data-s="wet"><span>💧</span><b>Todavía está húmeda</b><small>Te recuerdo revisarla en unos días</small></button>
+      <button data-s="dry"><span>🌱</span><b>Está seca</b><small>Te digo cómo regarla</small></button>
+      <button data-s="done"><span>✅</span><b>Ya la regué</b><small>Lo anoto en su historial</small></button>
+      <button data-s="later"><span>⏰</span><b>La reviso después</b><small>Te la recuerdo mañana</small></button>
+    </div>`, (el, close) => {
+    el.querySelectorAll('[data-s]').forEach((b) => b.onclick = async () => {
+      const k = b.dataset.s;
+      const pl = await db.get('plants', p.id);
+      if (k === 'wet') {
+        const n = Math.max(1, Math.round((pl.waterEvery || 7) * 0.3));
+        pl.snoozeWater = startOfDay() + n * DAY; await db.put('plants', pl);
+        await db.put('events', { id: uid(), plantId: p.id, type: 'check', date: Date.now(), note: 'La tierra seguía húmeda.' });
+        close(); cheer(`Bien hecho. La revisamos en ${plural(n, 'día', 'días')}`); updateBadge(); done && done(); return;
+      }
+      if (k === 'later') { pl.snoozeWater = startOfDay() + DAY; await db.put('plants', pl); close(); toast('Te la recuerdo mañana ⏰'); updateBadge(); done && done(); return; }
+      if (k === 'done') { close(); await logCare(pl, 'water'); done && done(); return; }
+      // Seca: recomendación de riego de su especie
+      el.innerHTML = `<div class="grab"></div><h2>💧 Hora de regar a ${esc(p.name)}</h2>
+        <p class="lead">${esc(sp?.water || 'Riega despacio hasta que salga un poco de agua por los huecos de la maceta.')}</p>
+        ${pl.drainage === 'no' ? '<div class="banner danger-soft">⚠️ <span>Su maceta no tiene huecos: riega poco y bota el agua que quede abajo para que no se pudran las raíces.</span></div>' : '<p class="small">Bota el agua que quede en el plato después de 15 minutos.</p>'}
+        <button class="btn btn-dark btn-block" data-ok style="margin-top:12px">${I.check} Listo, la regué</button>`;
+      el.querySelector('[data-ok]').onclick = async () => { close(); await logCare(pl, 'water'); done && done(); };
+    });
+  });
+}
+
 async function updateBadge() {
-  const due = await tasks(0);
+  const due = await agendaItems(0);
   document.querySelector('.tab-dot').hidden = due.length === 0;
 }
 
-const TASK_TEXT = { water: 'Regar', feed: 'Abonar' };
+const TASK_TEXT = { water: 'Revisar', feed: 'Abonar' };
 const EVENT = {
   water: { label: 'Riego', icon: I.water },
   feed: { label: 'Abono', icon: I.feed },
@@ -250,6 +302,7 @@ const EVENT = {
   photo: { label: 'Foto nueva', icon: I.camera },
   leaf: { label: '¡Hoja nueva! 🌿', icon: I.sprout },
   height: { label: 'Altura', icon: I.trend },
+  check: { label: 'Revisión de tierra', icon: I.water },
   flower: { label: 'Floración 🌸', icon: I.sprout },
   created: { label: 'Llegó a tu jardín', icon: I.sprout },
 };
@@ -377,6 +430,12 @@ const routes = [
   [/^\/vacaciones$/, viewVacation],
   [/^\/luz$/, viewLight],
   [/^\/album$/, viewAlbum],
+  [/^\/vivero$/, viewNursery],
+  [/^\/resumen$/, viewSummary],
+  [/^\/clinica$/, viewClinic],
+  [/^\/mellevo$/, viewTakeHome],
+  [/^\/clinica\/(.+)$/, viewPest],
+  [/^\/vivero\/(.+)$/, viewCutting],
   [/^\/hallazgo\/(.+)$/, viewSighting],
 ];
 
@@ -434,14 +493,27 @@ async function viewGarden() {
     }
   }
 
+  // Mi casa verde: espacios y filtros del jardín
+  const spaceOf = (p) => (p.location || 'Sin espacio').trim().replace(/^\w/, (c) => c.toUpperCase());
+  const todayItems = await agendaItems(0);
+  const scans = {}; for (const p of list) scans[p.id] = await lastScan(p.id);
+  const needs = (p) => todayItems.some((t) => t.plant && t.plant.id === p.id);
+  const sickP = (p) => scans[p.id] && statusCls(scans[p.id].data?.status) !== 'ok';
+  const spaces = {};
+  for (const p of list) { const k = spaceOf(p); (spaces[k] ||= []).push(p); }
+  const gf = state.gardenFilter || 'all';
+  const shown = list.filter((p) => gf === 'all' ? true : gf === 'check' ? needs(p) : gf === 'rec' ? (p.recovery && !p.recovery.done) || sickP(p) : gf === 'fav' ? p.fav : spaceOf(p) === gf);
+  const spaceIcon = (k) => /sala/i.test(k) ? '🛋️' : /balc|terraz/i.test(k) ? '☀️' : /cuarto|habita|dormi|alcoba/i.test(k) ? '🛏️' : /estudio|oficina/i.test(k) ? '💻' : /cocina/i.test(k) ? '🍳' : /baño/i.test(k) ? '🛁' : /jard|patio/i.test(k) ? '🌳' : /ventana/i.test(k) ? '🪟' : '🏠';
+  const spaceStrip = Object.keys(spaces).length > 1 ? `<div class="section-title"><h2 style="font-size:22px">Mi casa verde</h2></div><div class="spaces">${Object.entries(spaces).map(([k, ps]) => { const n = ps.filter(needs).length, r = ps.filter((x) => x.recovery && !x.recovery.done).length; return `<button class="space ${gf === k ? 'on' : ''}" data-gf="${esc(k)}"><span>${spaceIcon(k)}</span><b>${esc(k)}</b><small>${plural(ps.length, 'mata', 'matas')}</small><em class="${r ? 'rec' : n ? 'chk' : 'ok'}">${r ? `${r} en recuperación` : n ? `${n} por revisar` : 'Todas al día'}</em></button>`; }).join('')}</div>` : '';
+  const filterChips = list.length > 2 ? `<div class="gfilters">${[['all', 'Todas'], ['check', 'Por revisar'], ['rec', 'Necesitan atención'], ['fav', '♥ Favoritas']].map(([k, l]) => `<button data-gf="${k}" class="${gf === k ? 'on' : ''}">${l}</button>`).join('')}${!['all', 'check', 'rec', 'fav'].includes(gf) ? `<button class="on" data-gf="all">${esc(gf)} ✕</button>` : ''}</div>` : '';
   let cards = '';
-  for (const p of list) {
+  for (const p of shown) {
     const sp = await speciesById(p.speciesId);
     const w = nextDue(p, 'water');
     const lab = w !== null ? dueLabel(daysFromToday(w)) : null;
-    const scan = await lastScan(p.id);
+    const scan = scans[p.id];
     cards += `<a class="pcard" href="#/mata/${p.id}">
-      <div class="ph">${await plantImg(p)}${scan ? `<span class="chip status-dot ${statusCls(scan.data?.status)}">${esc(scan.data?.status || '')}</span>` : ''}${p.demo ? '<span class="demo-tag">Ejemplo</span>' : ''}</div>
+      <div class="ph">${await plantImg(p)}${p.recovery && !p.recovery.done ? '<span class="chip status-dot warn">🩺 En recuperación</span>' : scan ? `<span class="chip status-dot ${statusCls(scan.data?.status)}">${esc(scan.data?.status || '')}</span>` : ''}${p.fav ? '<span class="fav-dot">♥</span>' : ''}${p.demo ? '<span class="demo-tag">Ejemplo</span>' : ''}</div>
       <div class="body"><h3>${esc(p.name)}</h3><p>${esc(sp?.name || 'Especie sin definir')}${p.location ? ' · ' + esc(p.location) : ''}</p>
       ${lab ? `<span class="chip ${lab.cls}">${I.water} ${lab.text}</span>` : ''}</div></a>`;
   }
@@ -482,9 +554,12 @@ async function viewGarden() {
       </div>
       <p class="center small muted" style="margin-top:14px">¿Quieres ver cómo funciona? <button class="link-btn" data-demo>Mira un jardín de ejemplo</button></p>
       <p class="tagline">Todos podemos tener buena mano para las matas. 🌱</p>` : `
+    ${await emotionalCards(list)}
+    ${spaceStrip}
     <div class="section-title"><h2>Mis matas</h2><span class="count">${list.length}</span></div>
+    ${filterChips}
     ${hasDemo ? `<div class="banner">Estás viendo un jardín de ejemplo.<button class="btn btn-sm btn-soft" data-cleardemo>Quitar</button></div><div style="height:12px"></div>` : ''}
-    <div class="grid">${cards}</div>
+    <div class="grid">${cards || '<p class="muted" style="grid-column:1/-1">Ninguna mata con este filtro.</p>'}</div>
     ${!connected && !hasDemo && !DEMO ? `<a class="banner green" href="#/ajustes" style="text-decoration:none;margin-top:14px"><span>☁️ <b>Protege tu jardín:</b> guárdalo gratis en la nube para no perderlo si cambias de celular.</span><span class="btn btn-sm btn-dark">Activar</span></a>` : ''}
     ${await (async () => { const strip = await recoStrip(6); return strip ? `<div class="section-title"><h2 style="font-size:22px">Te podrían gustar</h2><span class="spacer"></span><a class="btn btn-sm btn-ghost" href="#/encuentra">Ver más</a></div>${strip}` : ''; })()}
     <a class="btn btn-soft btn-block" href="#/encuentra" style="margin-top:8px">${I.sprout} Encuentra tu mata</a>
@@ -495,7 +570,11 @@ async function viewGarden() {
       <a href="#/luz"><span>☀️</span><b>¿Qué va aquí?</b><small>Mide la luz de un rincón</small></a>
       <a href="#/vacaciones"><span>✈️</span><b>Vacaciones</b><small>Plan para quien las cuide</small></a>
       <a href="#/logros"><span>🏆</span><b>Mis logros</b><small>Lo que has cultivado</small></a>
-      <a href="#/album" class="wide"><span>🔎</span><b>Mi álbum de exploración</b><small>Las matas curiosas que encuentras en caminatas y viajes</small></a>
+      <a href="#/vivero"><span>🌱</span><b>Mi vivero</b><small>Esquejes e hijitos</small></a>
+      <a href="#/clinica"><span>🐛</span><b>Clínica de plagas</b><small>Identifica qué le pasa</small></a>
+      <a href="#/mellevo"><span>🛍️</span><b>¿Me la llevo?</b><small>Escanéala en el vivero</small></a>
+      <a href="#/resumen"><span>📊</span><b>Mi año en Brote</b><small>Tu resumen para compartir</small></a>
+      <a href="#/album" class="wide"><span>🔎</span><b>Mi álbum de exploración</b><small>Tu pasaporte botánico: matas que encuentras en caminatas y viajes</small></a>
     </div>`}`);
 
   const demo = $view.querySelector('[data-demo]');
@@ -504,6 +583,7 @@ async function viewGarden() {
   if (cb) cb.onclick = () => citySheet(() => router());
   const hb = $view.querySelector('[data-home]');
   if (hb) hb.onclick = () => homeSheet(() => router());
+  $view.querySelectorAll('[data-gf]').forEach((b) => b.onclick = () => { const k = b.dataset.gf; state.gardenFilter = state.gardenFilter === k ? 'all' : k; const y = window.scrollY; router().then(() => window.scrollTo(0, y)); });
   if (!empty && !hasDemo) setTimeout(checkAchievements, 700);
   const clear = $view.querySelector('[data-cleardemo]');
   if (clear) clear.onclick = async () => {
@@ -559,7 +639,7 @@ async function openingAlert() {
   const late = due.filter((t) => t.days < 0).length;
   const rows = due.map((t, i) => `<div class="row">
       <span class="ico ${t.kind}">${t.kind === 'water' ? I.water : I.feed}</span>
-      <div class="grow"><div class="title">${TASK_TEXT[t.kind]} ${esc(t.plant.name)}</div><div class="sub">${t.days < 0 ? `Atrasado ${-t.days} ${-t.days === 1 ? 'día' : 'días'}` : 'Para hoy'}${t.plant.location ? ' · ' + esc(t.plant.location) : ''}</div></div>
+      <div class="grow"><div class="title">${TASK_TEXT[t.kind]} ${esc(t.plant.name)}</div><div class="sub">${t.kind === 'water' && t.plant.lastWatered ? `Regada hace ${plural(Math.floor((Date.now() - t.plant.lastWatered) / DAY), 'día', 'días')} · ¿cómo está la tierra?` : t.days < 0 ? `Pendiente hace ${plural(-t.days, 'día', 'días')}` : 'Para hoy'}${t.plant.location ? ' · ' + esc(t.plant.location) : ''}</div></div>
       <button class="done-btn" data-i="${i}" aria-label="Marcar como hecho">${I.check}</button></div>`).join('');
   sheet(`<div class="sheet-art">${plantArt('De piso', 1)}</div>
     <h2 class="center">Hoy en tu jardín</h2>
@@ -569,6 +649,8 @@ async function openingAlert() {
     <button class="btn btn-dark btn-block" data-close>Listo</button>`, (el, close) => {
     el.querySelectorAll('a.row').forEach((a) => a.addEventListener('click', close));
     el.querySelectorAll('.done-btn').forEach((b) => b.onclick = async () => {
+      const tt = due[Number(b.dataset.i)];
+      if (tt && tt.kind === 'water') { close(); return soilSheet(tt.plant, () => router()); }
       if (b.classList.contains('done')) return;
       const t = due[Number(b.dataset.i)];
       await logCare(t.plant, t.kind);
@@ -606,7 +688,14 @@ async function viewForm(id, q = {}) {
       <span class="hint" id="f-sphint"></span></div>
     <div class="field"><label for="f-loc">¿Dónde está?</label><input id="f-loc" class="input" list="locs" value="${esc(p.location || '')}" placeholder="Sala, balcón, ventana…" maxlength="40">
       <datalist id="locs"><option>Sala</option><option>Habitación</option><option>Balcón</option><option>Cocina</option><option>Baño</option><option>Estudio</option><option>Patio</option><option>Terraza</option></datalist></div>
-    <div class="field"><span class="label">Tipo de lugar</span><div class="seg" id="f-place">${PLACES.map(([k, l]) => `<button type="button" data-v="${k}" class="${k === (p.place || guessPlace(p.location || '')) ? 'on' : ''}">${l}</button>`).join('')}</div><span class="hint">Brote ajusta los consejos con el clima de tu ciudad. Si está afuera, la lluvia cuenta como riego.</span></div>
+    <div class="field"><span class="label">Tipo de lugar</span><div class="seg" id="f-place">${PLACES.map(([k, l]) => `<button type="button" data-v="${k}" class="${k === (p.place || guessPlace(p.location || '')) ? 'on' : ''}">${l}</button>`).join('')}</div><span class="hint">Brote ajusta los consejos con el clima de tu ciudad.</span></div>
+    <div class="field" id="f-rainbox" ${['balcon', 'exterior'].includes(p.place || guessPlace(p.location || '')) ? '' : 'hidden'}><span class="label">¿Le cae la lluvia directamente?</span><div class="seg wrap" id="f-rain">${[['si', 'Sí, está expuesta'], ['aveces', 'Algunas veces'], ['no', 'No, está bajo techo']].map(([k, l]) => `<button type="button" data-v="${k}" class="${k === (p.rain || 'si') ? 'on' : ''}">${l}</button>`).join('')}</div><span class="hint">Si le cae, Brote cuenta la lluvia como riego. Un balcón cubierto no la recibe.</span></div>
+    <details class="pot"><summary>Maceta y tierra <span class="muted">(opcional)</span></summary>
+      <div class="field"><span class="label">¿La maceta tiene huecos abajo?</span><div class="seg" id="f-drain">${[['si', 'Sí'], ['no', 'No'], ['', 'No sé']].map(([k, l]) => `<button type="button" data-v="${k}" class="${k === (p.drainage || '') ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+      <div class="field"><span class="label">Material</span><div class="seg wrap" id="f-pot">${[['plastico', 'Plástico'], ['barro', 'Barro'], ['ceramica', 'Cerámica'], ['otro', 'Otro']].map(([k, l]) => `<button type="button" data-v="${k}" class="${k === (p.pot || '') ? 'on' : ''}">${l}</button>`).join('')}</div><span class="hint">El barro se seca más rápido; el plástico y la cerámica guardan más humedad.</span></div>
+      <div class="field"><span class="label">Sustrato</span><div class="seg wrap" id="f-soil">${[['universal', 'Tierra universal'], ['aireado', 'Con perlita o corteza'], ['cactus', 'Para cactus'], ['orquidea', 'Para orquídeas'], ['', 'No sé']].map(([k, l]) => `<button type="button" data-v="${k}" class="${k === (p.soil || '') ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    </details>
+    <div id="f-lightwarn"></div>
     <div class="field"><span class="label">Luz que recibe</span><div class="seg" id="f-light">${LIGHT_LEVELS.map((l, i) => `<button type="button" data-v="${i}" class="${i === lightSel ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     <div class="field"><span class="label">Riego y abono</span>
       <div class="auto-care" id="f-auto"></div>
@@ -633,6 +722,7 @@ async function viewForm(id, q = {}) {
   const manualBox = $view.querySelector('#f-manual');
   const drawAuto = () => {
     const s = species.find((x) => x.id === spSel.value);
+    const lw = $view.querySelector('#f-lightwarn'); if (lw) lw.innerHTML = lightMismatch({ light: lightSel }, s);
     manualBox.hidden = auto;
     if (auto && s) {
       w.value = recommendedWater(s, lightSel); f.value = s.feedDays || 30;
@@ -697,10 +787,13 @@ async function viewForm(id, q = {}) {
     photoId = await savePhoto(file);
     $view.querySelector('[data-photo]').innerHTML = `<img src="${await photoURL(photoId)}" alt="">`;
   };
+  const segVal = (id, init) => { let v = init; $view.querySelectorAll(`#${id} button`).forEach((b) => b.onclick = () => { v = b.dataset.v; $view.querySelectorAll(`#${id} button`).forEach((x) => x.classList.toggle('on', x === b)); }); return () => v; };
+  const rainVal = segVal('f-rain', p.rain || 'si'), drainVal = segVal('f-drain', p.drainage || ''), potVal = segVal('f-pot', p.pot || ''), soilVal = segVal('f-soil', p.soil || '');
   let placeSel = p.place || guessPlace(p.location || '');
   let placeTouched = !!p.place;
-  $view.querySelectorAll('#f-place button').forEach((b) => b.onclick = () => { placeSel = b.dataset.v; placeTouched = true; $view.querySelectorAll('#f-place button').forEach((x) => x.classList.toggle('on', x === b)); });
-  $view.querySelector('#f-loc').addEventListener('input', (e) => { if (placeTouched) return; placeSel = guessPlace(e.target.value); $view.querySelectorAll('#f-place button').forEach((x) => x.classList.toggle('on', x.dataset.v === placeSel)); });
+  const rainBox = () => { $view.querySelector('#f-rainbox').hidden = !['balcon', 'exterior'].includes(placeSel); };
+  $view.querySelectorAll('#f-place button').forEach((b) => b.onclick = () => { placeSel = b.dataset.v; placeTouched = true; $view.querySelectorAll('#f-place button').forEach((x) => x.classList.toggle('on', x === b)); rainBox(); });
+  $view.querySelector('#f-loc').addEventListener('input', (e) => { if (placeTouched) return; placeSel = guessPlace(e.target.value); $view.querySelectorAll('#f-place button').forEach((x) => x.classList.toggle('on', x.dataset.v === placeSel)); rainBox(); });
   $view.querySelectorAll('#f-light button').forEach((b) => b.onclick = () => {
     lightSel = Number(b.dataset.v);
     $view.querySelectorAll('#f-light button').forEach((x) => x.classList.toggle('on', x === b));
@@ -734,7 +827,7 @@ async function viewForm(id, q = {}) {
     const since = sinceV ? (() => { const [y, m, d] = sinceV.split('-').map(Number); return Math.min(now, new Date(y, m - 1, d, 12).getTime()); })() : now;
     const plant = {
       ...(editing || { id: uid(), created: now, lastFed: null }),
-      name: nm, speciesId, location: $view.querySelector('#f-loc').value.trim(), light: lightSel, place: placeSel,
+      name: nm, speciesId, location: $view.querySelector('#f-loc').value.trim(), light: lightSel, place: placeSel, rain: rainVal(), drainage: drainVal(), pot: potVal(), soil: soilVal(),
       waterEvery: Math.max(1, parseInt(w.value, 10) || 7), feedEvery: Math.max(0, parseInt(f.value, 10) || 0),
       notes: $view.querySelector('#f-notes').value.trim(), photoId, demo: false, waterAuto: auto,
       created: since,
@@ -901,15 +994,17 @@ async function viewPlant(q, id) {
       <p>${sp ? `<a href="#/guia/${sp.id}">${esc(sp.name)}</a>${sp.latin ? ` · <i>${esc(sp.latin)}</i>` : ''}` : 'Especie sin definir · <a href="#/escanear?plant=' + id + '">escanéala</a>'}${p.location ? ` · ${esc(p.location)}` : ''}</p><p class="small muted" style="margin-top:4px">En tu jardín desde el ${fmtDate(p.created, { day: 'numeric', month: 'long', year: 'numeric' })}</p></div>
     ${p.demo ? '<div class="banner">Esta es una mata de ejemplo.</div>' : ''}
     <div class="care-grid">
-      <div class="care"><div class="k">${I.water} Riego · cada ${p.waterEvery} d${p.waterAuto !== false && sp ? ' · según especie' : ''}</div><div class="v ${wl?.cls === 'danger' ? 'late' : ''}">${wl ? wl.text : '—'}</div><button class="btn btn-sm btn-soft btn-block" data-care="water">${I.check} Regué</button></div>
+      <div class="care"><div class="k">${I.water} Riego · cada ${p.waterEvery} d${p.waterAuto !== false && sp ? ' · según especie' : ''}</div><div class="v ${wl?.cls === 'danger' ? 'late' : ''}">${wl ? wl.text : '—'}</div><button class="btn btn-sm btn-soft btn-block" data-soil>💧 Revisar tierra</button></div>
       <div class="care"><div class="k">${I.feed} Abono${p.feedEvery ? ` · cada ${p.feedEvery} d` : ''}</div><div class="v ${fl?.cls === 'danger' ? 'late' : ''}">${fl ? fl.text : 'Sin aviso'}</div><button class="btn btn-sm btn-soft btn-block" data-care="feed">${I.check} Aboné</button></div>
     </div>
     ${adv ? `<div class="wx-tip"><span>${adv.icon}</span><p>${esc(adv.text)}</p></div>` : ''}
+    ${p.learnedEvery ? `<div class="learn"><span>🧠</span><p>Brote notó que en tu casa la tierra de ${esc(p.name)} tarda unos <b>${p.learnedEvery} días</b> en secarse (la guía dice ${p.waterEvery}).</p><button class="btn btn-sm btn-dark" data-learn>Usar ${p.learnedEvery} días</button></div>` : ''}
+    ${lightMismatch(p, sp)}
     <div class="btn-row" style="margin-top:12px">
       <a class="btn btn-dark" href="#/escanear?plant=${id}">${I.scan} Revisar</a>
       <button class="btn btn-soft" data-more>Más</button>
     </div>
-    <div class="quick2"><a href="#/crecimiento/${id}"><span>🌿</span><b>Así has crecido</b></a><a href="#/sos?plant=${id}"><span>🩺</span><b>SOS, mi mata</b></a></div>
+    <div class="quick2 q3"><a href="#/crecimiento/${id}"><span>🌿</span><b>Así has crecido</b></a><a href="#/sos?plant=${id}"><span>🩺</span><b>SOS</b></a><button data-kid><span>🌱</span><b>${(await cuttingsList()).filter((c) => c.parentId === id).length ? `${(await cuttingsList()).filter((c) => c.parentId === id).length} hijitos` : 'Sacar hijito'}</b></button></div>
     ${await toxicWarning(sp)}
     ${p.recovery ? recoveryCard(p) : ''}
     ${scan ? `<div class="section-title"><h2>Último diagnóstico</h2></div>
@@ -926,6 +1021,9 @@ async function viewPlant(q, id) {
     await doRecoveryStep(p, st);
     if (st.d !== 7 && st.d !== 14) router();
   });
+  const sb = $view.querySelector('[data-soil]'); if (sb) sb.onclick = () => soilSheet(p, () => router());
+  const kb = $view.querySelector('[data-kid]'); if (kb) kb.onclick = async () => { const kids = (await cuttingsList()).filter((c) => c.parentId === id); if (kids.length) location.hash = '#/vivero'; else cuttingSheet(p, null, () => router()); };
+  const lb = $view.querySelector('[data-learn]'); if (lb) lb.onclick = async () => { const pl = await db.get('plants', id); pl.waterEvery = pl.learnedEvery; pl.waterAuto = false; pl.learnedEvery = null; await db.put('plants', pl); toast(`💧 Ahora cada ${pl.waterEvery} días`); router(); };
   $view.querySelectorAll('[data-care]').forEach((b) => b.onclick = async () => {
     await logCare(p, b.dataset.care);
     toast(b.dataset.care === 'water' ? `💧 Riego anotado` : '🌱 Abono anotado');
@@ -943,6 +1041,8 @@ async function viewPlant(q, id) {
       <button class="btn btn-soft btn-block" data-a="note">${I.note} Escribir una nota</button>
       <button class="btn btn-soft btn-block" data-a="photo">${I.camera} Agregar foto de progreso</button>
       <button class="btn btn-soft btn-block" data-a="leaf">🌿 ¡Le salió una hoja nueva!</button>
+      <button class="btn btn-soft btn-block" data-a="todo">📅 Agregar poda, trasplante u otra tarea</button>
+      <button class="btn btn-soft btn-block" data-a="fav">${p.fav ? '♡ Quitar de favoritas' : '♥ Marcar como favorita'}</button>
       <button class="btn btn-soft btn-block" data-a="share">${I.share} Compartir mi mata</button>
       <button class="btn btn-soft btn-block" data-a="turn">${I.turn} Giré la maceta</button>
       <button class="btn btn-soft btn-block" data-a="past">${I.water} Anotar un riego de otro día</button>
@@ -968,6 +1068,8 @@ async function viewPlant(q, id) {
         await router(); celebrate(p, leaves);
       };
       el.querySelector('[data-a="share"]').onclick = () => { close(); shareCard(p, sp, events); };
+      el.querySelector('[data-a="todo"]').onclick = async () => { close(); addTodoSheet(await plants(), { plantId: id }, () => router()); };
+      el.querySelector('[data-a="fav"]').onclick = async () => { close(); const pl = await db.get('plants', id); pl.fav = !pl.fav; await db.put('plants', pl); toast(pl.fav ? '♥ Favorita' : 'Quitada de favoritas'); router(); };
     });
   };
   $view.querySelectorAll('[data-dateev]').forEach((b) => b.onclick = async () => {
@@ -1086,52 +1188,122 @@ async function viewCompare(q, id) {
 }
 
 // ---------------- Agenda ----------------
+// Todas las actividades en una sola agenda: riego, abono, recuperación, podas, trasplantes, plagas, fotos y vivero.
+const TODO_KINDS = [['revision', '🔍', 'Revisión de salud'], ['foto', '📸', 'Foto de seguimiento'], ['poda', '✂️', 'Poda'], ['trasplante', '🪴', 'Trasplante'], ['plagas', '🐛', 'Control de plagas'], ['otra', '📝', 'Otra tarea']];
+const todoKind = (k) => TODO_KINDS.find((x) => x[0] === k) || TODO_KINDS[5];
+
+async function agendaItems(horizon = 14) {
+  const out = [];
+  for (const t of await tasks(horizon)) out.push({ type: t.kind, plant: t.plant, due: t.due, days: t.days, icon: t.kind === 'water' ? '💧' : '🌱', title: `${TASK_TEXT[t.kind]} ${t.plant.name}`, sub: t.kind === 'water' && t.days <= 0 && t.plant.lastWatered ? `Regada hace ${plural(Math.floor((Date.now() - t.plant.lastWatered) / DAY), 'día', 'días')}. ¿Cómo está la tierra?` : `cada ${t.kind === 'water' ? t.plant.waterEvery : t.plant.feedEvery} días` });
+  for (const p of await plants()) {
+    const r = p.recovery;
+    if (r && !r.done) {
+      const st = r.steps.find((x) => !x.done);
+      if (st) { const due = startOfDay(r.start) + (st.d - 1) * DAY; const days = daysFromToday(due); if (days <= horizon) out.push({ type: 'sos', plant: p, step: st, due, days, icon: '🩺', title: `${p.name}: ${st.t.toLowerCase()}`, sub: `Plan de recuperación · día ${st.d} de 14` }); }
+    }
+    for (const td of (p.todos || []).filter((x) => !x.done)) {
+      const days = daysFromToday(td.date);
+      if (days <= horizon) { const [, ic, lb] = todoKind(td.kind); out.push({ type: 'todo', plant: p, todo: td, due: startOfDay(td.date), days, icon: ic, title: `${lb} · ${p.name}`, sub: td.note || '' }); }
+    }
+  }
+  for (const c of await cuttingsList()) {
+    if (c.status === 'regalado' || c.status === 'mata') continue;
+    const due = startOfDay(c.lastCheck || c.start) + 7 * DAY; const days = daysFromToday(due);
+    if (days <= horizon) out.push({ type: 'cutting', cutting: c, due, days, icon: '🌱', title: `Revisar a ${c.name}`, sub: c.method === 'agua' ? 'Cambia el agua y mira si salieron raíces' : 'Mira cómo va y si ya echó raíces' });
+  }
+  return out.sort((a, b) => a.due - b.due);
+}
+
+function addTodoSheet(list, preset = {}, done) {
+  const pad = (n) => String(n).padStart(2, '0');
+  const d0 = new Date(preset.date || Date.now() + DAY);
+  let kind = preset.kind || 'revision', pid = preset.plantId || list[0]?.id;
+  sheet(`<h2>Agregar a la agenda</h2>
+    <div class="field"><span class="label">¿Qué toca?</span><div class="tagchips" id="tk">${TODO_KINDS.map(([k, ic, l]) => `<button type="button" data-k="${k}" class="${k === kind ? 'on' : ''}">${ic} ${l}</button>`).join('')}</div></div>
+    <div class="field"><span class="label">¿A cuál mata?</span><div class="seg wrap" id="tp">${list.map((p) => `<button type="button" data-p="${p.id}" class="${p.id === pid ? 'on' : ''}">${esc(p.name)}</button>`).join('')}</div></div>
+    <div class="field"><label for="td">¿Cuándo?</label><input type="date" id="td" class="input" value="${d0.getFullYear()}-${pad(d0.getMonth() + 1)}-${pad(d0.getDate())}"></div>
+    <div class="field"><label for="tn">Nota (opcional)</label><input id="tn" class="input" placeholder="Ej: pasarla a una maceta más grande"></div>
+    <button class="btn btn-dark btn-block" data-ok>Guardar</button>`, (el, close) => {
+    el.querySelectorAll('[data-k]').forEach((b) => b.onclick = () => { kind = b.dataset.k; el.querySelectorAll('[data-k]').forEach((x) => x.classList.toggle('on', x === b)); });
+    el.querySelectorAll('[data-p]').forEach((b) => b.onclick = () => { pid = b.dataset.p; el.querySelectorAll('[data-p]').forEach((x) => x.classList.toggle('on', x === b)); });
+    el.querySelector('[data-ok]').onclick = async () => {
+      const v = el.querySelector('#td').value; if (!v || !pid) return;
+      const [y, m, d] = v.split('-').map(Number);
+      const p = await db.get('plants', pid);
+      p.todos = [...(p.todos || []), { id: uid(), kind, date: new Date(y, m - 1, d, 9).getTime(), note: el.querySelector('#tn').value.trim(), done: null }];
+      await db.put('plants', p); close(); toast('Agregado a la agenda'); done && done();
+    };
+  });
+}
+
+async function doAgendaItem(it, again) {
+  if (it.type === 'water') return soilSheet(it.plant, again);
+  if (it.type === 'feed') { await logCare(it.plant, 'feed'); return again(); }
+  if (it.type === 'sos') { await doRecoveryStep(it.plant, it.step); if (it.step.d !== 7 && it.step.d !== 14) again(); return; }
+  if (it.type === 'cutting') return location.hash = `#/vivero/${it.cutting.id}`;
+  if (it.type === 'todo') {
+    if (it.todo.kind === 'foto') return location.hash = `#/crecimiento/${it.plant.id}`;
+    const p = await db.get('plants', it.plant.id);
+    const td = (p.todos || []).find((x) => x.id === it.todo.id); if (td) td.done = Date.now();
+    await db.put('plants', p);
+    const [, , lb] = todoKind(it.todo.kind);
+    await db.put('events', { id: uid(), plantId: p.id, type: 'note', date: Date.now(), note: `${lb}${it.todo.note ? ': ' + it.todo.note : ''}.` });
+    cheer('¡Hecho!'); again();
+  }
+}
+
 async function viewAgenda() {
   const list = await plants();
   if (!list.length) {
-    render(`<h1 class="page-title" style="margin-top:14px">Agenda</h1><p class="page-sub">Aquí verás qué toca regar y abonar.</p>
+    render(`<h1 class="page-title" style="margin-top:14px">Agenda</h1><p class="page-sub">Aquí verás qué toca revisar, regar y cuidar.</p>
       <div class="empty"><h3>Aún no hay matas</h3><p>Agrega tu primera mata y Brote arma el calendario según su especie.</p><a class="btn btn-dark" href="#/nueva">${I.plus} Añadir mata</a></div>`);
     return;
   }
-  const all = await tasks(14);
+  const mode = state.agendaMode || 'lista';
+  const items = await agendaItems(mode === 'mes' ? 45 : 14);
   const groups = { late: [], today: [], tomorrow: [], soon: [] };
-  for (const t of all) {
-    if (t.days < 0) groups.late.push(t);
-    else if (t.days === 0) groups.today.push(t);
-    else if (t.days === 1) groups.tomorrow.push(t);
-    else groups.soon.push(t);
+  for (const t of items) (t.days < 0 ? groups.late : t.days === 0 ? groups.today : t.days === 1 ? groups.tomorrow : groups.soon).push(t);
+  const row = async (t) => `<div class="row">
+    <div class="thumb">${t.plant ? await plantImg(t.plant) : t.cutting ? await cuttingImg(t.cutting) : ''}</div>
+    <div class="grow"><div class="title">${t.icon} ${esc(t.title)}</div>
+    <div class="sub">${t.days > 1 ? cap(fmtDate(t.due, { weekday: 'long', day: 'numeric' })) + ' · ' : t.days < 0 ? `Desde hace ${plural(-t.days, 'día', 'días')} · ` : ''}${esc(t.sub)}</div></div>
+    <button class="done-btn" data-i="${items.indexOf(t)}" aria-label="Hacer: ${esc(t.title)}">${I.check}</button></div>`;
+  const block = async (label, arr, cls = '') => arr.length ? `<div class="group-label ${cls}">${label}</div><div class="list">${(await Promise.all(arr.map(row))).join('')}</div>` : '';
+
+  let monthHTML = '';
+  if (mode === 'mes') {
+    const base = new Date(); base.setDate(1); base.setHours(0, 0, 0, 0);
+    const mOff = state.agendaMonth || 0; base.setMonth(base.getMonth() + mOff);
+    const first = (base.getDay() + 6) % 7; const daysIn = new Date(base.getFullYear(), base.getMonth() + 1, 0).getDate();
+    const byDay = {};
+    const its = await agendaItems(400);
+    for (const t of its) { const d = new Date(t.days < 0 ? startOfDay() : t.due); if (d.getMonth() === base.getMonth() && d.getFullYear() === base.getFullYear()) (byDay[d.getDate()] ||= []).push(t); }
+    // Repite riegos futuros dentro del mes
+    for (const p of list) if (p.waterEvery) { let d = nextDue(p, 'water'); if (d === null) continue; d = Math.max(d, startOfDay()); for (let k = 0; k < 40; k++) { d += p.waterEvery * DAY; const dd = new Date(d); if (dd > new Date(base.getFullYear(), base.getMonth() + 1, 0)) break; if (dd.getMonth() === base.getMonth()) (byDay[dd.getDate()] ||= []).push({ icon: '💧', title: `Revisar ${p.name}`, plant: p }); } }
+    const sel = state.agendaDay || (mOff === 0 ? new Date().getDate() : 1);
+    monthHTML = `<div class="month-head"><button class="icon-btn" data-mprev aria-label="Mes anterior">‹</button><b>${cap(base.toLocaleDateString('es-CO', { month: 'long', year: 'numeric' }))}</b><button class="icon-btn" data-mnext aria-label="Mes siguiente">›</button></div>
+      <div class="month">${['L', 'M', 'M', 'J', 'V', 'S', 'D'].map((d) => `<span class="mh">${d}</span>`).join('')}${'<span></span>'.repeat(first)}${Array.from({ length: daysIn }, (_, i) => i + 1).map((d) => { const its2 = byDay[d] || []; const isToday = mOff === 0 && d === new Date().getDate(); return `<button class="md ${isToday ? 'today' : ''} ${d === sel ? 'sel' : ''}" data-d="${d}"><span>${d}</span><i>${[...new Set(its2.map((x) => x.icon))].slice(0, 3).join('')}</i></button>`; }).join('')}</div>
+      <div class="group-label">${cap(new Date(base.getFullYear(), base.getMonth(), sel).toLocaleDateString('es-CO', { weekday: 'long', day: 'numeric', month: 'long' }))}</div>
+      <div class="list">${(byDay[sel] || []).map((t) => `<div class="row"><span class="ico">${t.icon}</span><div class="grow"><div class="title">${esc(t.title)}</div>${t.sub ? `<div class="sub">${esc(t.sub)}</div>` : ''}</div></div>`).join('') || '<div class="row"><div class="grow sub">Nada para este día. 🌿</div></div>'}</div>`;
   }
-  const row = async (t, i) => `<div class="row">
-    <div class="thumb">${await plantImg(t.plant)}</div>
-    <div class="grow"><div class="title">${TASK_TEXT[t.kind]} ${esc(t.plant.name)}</div>
-    <div class="sub">${t.kind === 'water' ? '💧' : '🌱'} ${t.days > 1 ? cap(fmtDate(t.due, { weekday: 'long', day: 'numeric' })) + ' · ' : ''}cada ${t.kind === 'water' ? t.plant.waterEvery : t.plant.feedEvery} días${t.plant.location ? ' · ' + esc(t.plant.location) : ''}</div></div>
-    <button class="done-btn" data-i="${i}" aria-label="Marcar ${TASK_TEXT[t.kind].toLowerCase()} como hecho">${I.check}</button></div>`;
-  const block = async (label, arr, cls = '') => {
-    if (!arr.length) return '';
-    let rows = '';
-    for (const t of arr) rows += await row(t, all.indexOf(t));
-    return `<div class="group-label ${cls}">${label}</div><div class="list">${rows}</div>`;
-  };
 
   const recent = [];
-  for (const p of list) for (const e of (await db.eventsFor(p.id)).filter((x) => x.type === 'water' || x.type === 'feed').slice(0, 3)) recent.push({ ...e, plant: p });
+  for (const p of list) for (const e of (await db.eventsFor(p.id)).filter((x) => ['water', 'feed', 'check'].includes(x.type)).slice(0, 3)) recent.push({ ...e, plant: p });
   recent.sort((x, y) => y.date - x.date);
-
-  render(`<h1 class="page-title" style="margin-top:14px">Agenda</h1>
-    <p class="page-sub">${groups.late.length + groups.today.length ? `${plural(groups.late.length + groups.today.length, 'cuidado', 'cuidados')} para hoy.` : 'Hoy no hay nada pendiente. 🌿'} Toca el círculo cuando lo hagas.</p>
-    ${(await sosTasks()).length ? `<div class="group-label">Plan de recuperación</div><div class="list">${(await Promise.all((await sosTasks()).map(async (t) => `<a class="row" href="#/mata/${t.plant.id}" style="text-decoration:none;color:inherit"><div class="thumb">${await plantImg(t.plant)}</div><div class="grow"><div class="title">🩺 ${esc(t.plant.name)}</div><div class="sub">Día ${t.step.d}: ${esc(t.step.t)}${t.days < 0 ? ` · atrasado ${-t.days} d` : ''}</div></div></a>`))).join('')}</div>` : ''}
-    ${await block('Atrasado', groups.late, 'danger')}${await block('Hoy', groups.today)}${await block('Mañana', groups.tomorrow)}${await block('Próximos días', groups.soon)}
-    ${!all.length ? '<div class="card-note">Nada en las próximas dos semanas.</div>' : ''}
-    ${recent.length ? `<div class="group-label">Hecho recientemente</div><div class="list">${recent.slice(0, 8).map((e) => `<div class="row"><span class="ico ${e.type}">${e.type === 'water' ? I.water : I.feed}</span><div class="grow"><div class="title">${EVENT[e.type].label} · ${esc(e.plant.name)}</div><div class="sub">${cap(relDays(e.date))}</div></div></div>`).join('')}</div>` : ''}`);
-
-  $view.querySelectorAll('.done-btn').forEach((b) => b.onclick = async () => {
-    if (b.classList.contains('done')) return;
-    const t = all[Number(b.dataset.i)];
-    b.classList.add('done');
-    await logCare(t.plant, t.kind);
-    toast(t.kind === 'water' ? `💧 ${t.plant.name} regada` : `🌱 ${t.plant.name} abonada`);
-    setTimeout(router, 600);
-  });
+  const nowN = groups.late.length + groups.today.length;
+  render(`<div class="agenda-top"><h1 class="page-title" style="margin:14px 0 0">Agenda</h1><button class="btn btn-sm btn-soft" data-add>${I.plus} Agregar</button></div>
+    <p class="page-sub">${nowN ? `${plural(nowN, 'cosa', 'cosas')} para hoy. Toca el círculo cuando lo hagas.` : 'Hoy no hay nada pendiente. 🌿'}</p>
+    <div class="tabs2" style="margin-bottom:14px"><button data-mode="lista" class="${mode === 'lista' ? 'on' : ''}">Lista</button><button data-mode="mes" class="${mode === 'mes' ? 'on' : ''}">Mes</button></div>
+    ${mode === 'mes' ? monthHTML : `${await block('Para hoy', [...groups.late, ...groups.today])}${await block('Mañana', groups.tomorrow)}${await block('Próximos días', groups.soon)}
+    ${!items.length ? '<div class="card-note">Nada en las próximas dos semanas.</div>' : ''}
+    ${recent.length ? `<div class="group-label">Hecho recientemente</div><div class="list">${recent.slice(0, 8).map((e) => `<div class="row"><span class="ico ${e.type}">${e.type === 'water' ? I.water : e.type === 'feed' ? I.feed : '🔍'}</span><div class="grow"><div class="title">${e.type === 'check' ? 'Revisión: tierra húmeda' : EVENT[e.type].label} · ${esc(e.plant.name)}</div><div class="sub">${cap(relDays(e.date))}</div></div></div>`).join('')}</div>` : ''}`}`);
+  const again = () => setTimeout(router, 300);
+  $view.querySelectorAll('.done-btn').forEach((b) => b.onclick = () => doAgendaItem(items[Number(b.dataset.i)], again));
+  $view.querySelector('[data-add]').onclick = () => addTodoSheet(list, {}, again);
+  $view.querySelectorAll('[data-mode]').forEach((b) => b.onclick = () => { state.agendaMode = b.dataset.mode; viewAgenda(); });
+  $view.querySelectorAll('[data-d]').forEach((b) => b.onclick = () => { state.agendaDay = Number(b.dataset.d); viewAgenda(); });
+  const mp = $view.querySelector('[data-mprev]'); if (mp) mp.onclick = () => { state.agendaMonth = (state.agendaMonth || 0) - 1; state.agendaDay = 1; viewAgenda(); };
+  const mn = $view.querySelector('[data-mnext]'); if (mn) mn.onclick = () => { state.agendaMonth = (state.agendaMonth || 0) + 1; state.agendaDay = 1; viewAgenda(); };
 }
 
 // ---------------- Escáner ----------------
@@ -1155,7 +1327,7 @@ async function viewScan(q = {}) {
   // En iPhone se usa la cámara del sistema: abre al instante y nunca pide permiso.
   const sysCam = isIOS() && (await db.setting('camMode', 'system')) === 'system';
 
-  render(`<h1 class="page-title" style="margin-top:14px">Escanear mata</h1>
+  render(`<div class="agenda-top"><h1 class="page-title" style="margin:14px 0 0">Escanear mata</h1><a class="btn btn-sm btn-soft" href="#/mellevo">🛍️ ¿Me la llevo?</a></div>
     <p class="page-sub">${live ? 'Apunta a la mata completa y toca el botón para capturar.' : '¿Quieres sumar una foto de cerca antes de analizar?'}</p>
     <div class="scan-stage" id="stage">
       ${live ? (sysCam ? `<div class="scan-empty" id="cam-msg">${I.camera}<p>Toca el botón para abrir la cámara y tomarle la foto a tu mata.</p></div>` : `<video id="cam" playsinline muted autoplay></video><div class="scan-empty" id="cam-msg">${I.camera}<p>Abriendo la cámara…</p></div>`) : `<img src="${await photoURL(s.photoId, true)}" alt="">`}
@@ -1542,7 +1714,7 @@ async function viewFinder() {
       <div class="frow"><span style="display:flex;gap:6px;align-items:center"><span style="width:20px">${I.leaf}</span> Forma</span><select class="input" id="fs">${SHAPES.map((s) => `<option ${s === f.shape ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
       <div class="tagchips">${FINDER_TAGS.map(([k, label]) => `<button type="button" data-tag="${k}" class="${f.tags.includes(k) ? 'on' : ''}">${label}</button>`).join('')}</div>
     </div>` : ''}
-    ${!f.fav && !qn && f.level === 0 ? `<div class="banner" style="margin-bottom:12px">${I.alert}<span>Ninguna mata vive en oscuridad total. Estas son las que mejor aguantan rincones muy oscuros, sobre todo si les das unas horas de bombillo LED blanco o una lámpara de cultivo.</span></div>` : ''}
+    ${!f.fav && !qn && f.level === 0 ? `<div class="banner" style="margin-bottom:12px">${I.alert}<span>${DARK_MSG} Estas son las que mejor aguantan rincones muy oscuros. <button class="link-btn" data-lighthelp>Opciones de iluminación</button></span></div>` : ''}
     ${qn ? `<p class="hint" style="margin:0 4px 10px">${plural(matches.length, 'resultado', 'resultados')} para “${esc(f.q)}”.</p>` : !f.fav ? `<p class="hint" style="margin:0 4px 10px">${plural(matches.length, 'mata encaja', 'matas encajan')} con tu espacio.</p>` : ''}
     ${matches.length ? cards : `<div class="card-note">${emptyMsg}${qn ? `<div style="height:10px"></div><button class="btn btn-dark btn-block" data-aiguide>${I.sprout} Crear su guía con el experto</button>` : ''}</div>`}
     <div class="section-title"><h2>Pregúntale al experto</h2></div>
@@ -1591,9 +1763,18 @@ async function gardenContext() {
   for (const p of list) {
     const sp = await speciesById(p.speciesId);
     const sc = await lastScan(p.id);
-    lines.push(`- ${p.name}: ${sp ? `${sp.name} (${sp.latin})` : 'especie sin definir'}; ${p.location || 'sin ubicación'}; luz ${LIGHT_LEVELS[p.light] || '?'}; riego cada ${p.waterEvery} días, último ${p.lastWatered ? relDays(p.lastWatered) : 'sin registro'}${sc ? `; última revisión (${relDays(sc.date)}): ${sc.data?.status} – ${sc.data?.summary}` : ''}`);
+    lines.push(`- ${p.name}: ${sp ? `${sp.name} (${sp.latin})` : 'especie sin definir'}; ${p.location || 'sin ubicación'}${p.place ? ` (${p.place}${isOutside(p) ? `, ${p.rain === 'no' ? 'bajo techo' : 'recibe lluvia'}` : ''})` : ''}; luz ${LIGHT_LEVELS[p.light] || '?'}; riego cada ${p.waterEvery} días, último ${p.lastWatered ? relDays(p.lastWatered) : 'sin registro'}${p.recovery && !p.recovery.done ? '; en plan de recuperación' : ''}${sc ? `; última revisión (${relDays(sc.date)}): ${sc.data?.status} – ${sc.data?.summary}` : ''}`);
   }
-  return lines.join('\n');
+  const pr = await getProfile();
+  const today = await agendaItems(0);
+  const wx = wxCached();
+  const head = [];
+  if (pr.name) head.push(`La persona se llama ${pr.name}.`);
+  if (hasPets(pr) || pr.kids) head.push(`En su casa hay ${petWho(pr)}.`);
+  if (pr.exp) head.push(`Experiencia: ${pr.exp}. Tiempo para sus matas: ${pr.time || 'sin dato'}.`);
+  if (wx) { const t = wx.days[wx.today] || {}; head.push(`Clima hoy en ${wx.city}: ${Math.round(wx.now.temp)} °C, nubes ${wx.now.cloud} %, lluvia ${t.rain ?? 0} mm.`); }
+  head.push(today.length ? `Para hoy: ${today.map((t) => t.title).join('; ')}.` : 'Hoy no hay tareas pendientes.');
+  return head.join(' ') + '\n' + lines.join('\n');
 }
 
 async function plantContext(p) {
@@ -1617,8 +1798,21 @@ async function plantContext(p) {
   return L.join('\n');
 }
 
+// Botones de acción debajo de cada respuesta: las matas que menciona y la agenda.
+function actionChips(text, list, plant) {
+  const norm = (t) => (t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const tx = norm(text);
+  const ps = plant ? [] : list.filter((p) => p.name.length > 2 && new RegExp(`\\b${norm(p.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(tx)).slice(0, 3);
+  const chips = ps.map((p) => `<a href="#/mata/${p.id}">Revisar a ${esc(p.name)}</a>`);
+  if (/\b(regar|riego|revis|hoy|agenda|abon)/.test(tx)) chips.push('<a href="#/agenda">Consultar mi agenda</a>');
+  if (/\b(plaga|cochinilla|arana|trips|mosca|hongo|moho)/.test(tx)) chips.push('<a href="#/clinica">Ver la clínica de plagas</a>');
+  if (plant && /\b(foto|escane)/.test(tx)) chips.push(`<a href="#/escanear?plant=${plant.id}">Escanear a ${esc(plant.name)}</a>`);
+  return chips.length ? `<div class="act-chips">${chips.join('')}</div>` : '';
+}
+
 async function viewAssistant(q = {}) {
   const plant = q.plant ? await db.get('plants', q.plant) : null;
+  const allPlants = await plants();
   // Cada mata tiene su propia conversación (guardada con la mata); el asistente general tiene otra.
   const loadChat = async () => plant ? ((await db.get('plants', plant.id))?.chat || []) : await db.setting('chat', []);
   const saveChat = async (h) => { if (plant) { const pl = await db.get('plants', plant.id); pl.chat = h.slice(-40); await db.put('plants', pl); } else await db.set('chat', h.slice(-40)); };
@@ -1633,7 +1827,7 @@ async function viewAssistant(q = {}) {
       : `<h1 class="page-title">Asistente de Brote</h1><p class="page-sub">Tu experto en matas. Conoce todo tu jardín. Para hablar de una sola mata, ábrelo desde su ficha.</p>`}
     <div class="chat" id="chat">
       ${chat.length ? '' : `<div class="msg bot">${plant ? `¡Hola! Hablemos de <b>${esc(plant.name)}</b>. Conozco su historial y sus diagnósticos. Pregúntame lo que quieras o mándame una foto. 🌿` : '¡Hola! Pregúntame lo que quieras sobre tus matas. También puedes mandarme una foto. 🌿'}</div>`}
-      ${chat.map((m) => `<div class="msg ${m.role}">${m.role === 'bot' ? md(m.text) : esc(m.text)}</div>`).join('')}
+      ${chat.map((m) => `<div class="msg ${m.role}">${m.role === 'bot' ? md(m.text) + actionChips(m.text, allPlants, plant) : esc(m.text)}</div>`).join('')}
     </div>
     ${chat.length ? '' : `<div class="chips">${suggestions.map((s) => `<button data-sug>${esc(s)}</button>`).join('')}</div>`}
     <div class="composer"><div class="attach-preview" id="ap" hidden></div><form id="cf">
@@ -1673,7 +1867,7 @@ async function viewAssistant(q = {}) {
       const answer = plant ? await askAssistant(history, qtext, b64, await plantContext(cur), cur.name) : await askAssistant(history, qtext, b64, await gardenContext());
       history.push({ role: 'me', text: qtext + (img ? ' [con foto]' : '') }, { role: 'bot', text: answer });
       await saveChat(history);
-      document.getElementById('typing').outerHTML = `<div class="msg bot">${md(answer)}</div>`;
+      document.getElementById('typing').outerHTML = `<div class="msg bot">${md(answer)}${actionChips(answer, allPlants, plant)}</div>`;
     } catch (err) {
       document.getElementById('typing').outerHTML = `<div class="msg bot">${esc(err.message)}</div>`;
     }
@@ -1683,7 +1877,7 @@ async function viewAssistant(q = {}) {
 }
 
 // ================= Perfil de hogar =================
-const PROFILE_DEF = { dogs: false, cats: false, kids: false, time: '', exp: '' };
+const PROFILE_DEF = { name: '', dogs: false, cats: false, kids: false, time: '', exp: '' };
 async function getProfile() { return { ...PROFILE_DEF, ...((await db.setting('profile', null)) || {}) }; }
 const hasPets = (pr) => pr.dogs || pr.cats;
 function petWho(pr) { return [pr.dogs && 'perros', pr.cats && 'gatos', pr.kids && 'niños pequeños'].filter(Boolean).join(' y '); }
@@ -1692,6 +1886,7 @@ function homeSheet(done) {
   getProfile().then((pr) => {
     const seg = (id, opts, val) => `<div class="seg" id="${id}">${opts.map(([v, l]) => `<button type="button" data-v="${v}" class="${v === val ? 'on' : ''}">${l}</button>`).join('')}</div>`;
     sheet(`<h2>Cuéntale a Brote de tu hogar</h2><p class="lead">Así te recomienda matas seguras y te avisa si alguna es tóxica para tu familia.</p>
+      <div class="field"><label for="p-name">¿Cómo te llamas?</label><input id="p-name" class="input" value="${esc(pr.name || '')}" placeholder="Tu nombre o apodo"></div>
       <div class="toggle"><span>🐶 Tengo perros</span><button class="switch ${pr.dogs ? 'on' : ''}" data-k="dogs" aria-label="Tengo perros"></button></div>
       <div class="toggle"><span>🐱 Tengo gatos</span><button class="switch ${pr.cats ? 'on' : ''}" data-k="cats" aria-label="Tengo gatos"></button></div>
       <div class="toggle"><span>🧒 Hay niños pequeños en casa</span><button class="switch ${pr.kids ? 'on' : ''}" data-k="kids" aria-label="Hay niños pequeños"></button></div>
@@ -1700,7 +1895,7 @@ function homeSheet(done) {
       <button class="btn btn-dark btn-block" data-ok>Guardar</button>`, (el, close) => {
       el.querySelectorAll('[data-k]').forEach((b) => b.onclick = () => { pr[b.dataset.k] = b.classList.toggle('on'); });
       ['time', 'exp'].forEach((k) => el.querySelectorAll(`#p-${k} button`).forEach((b) => b.onclick = () => { pr[k] = b.dataset.v; el.querySelectorAll(`#p-${k} button`).forEach((x) => x.classList.toggle('on', x === b)); }));
-      el.querySelector('[data-ok]').onclick = async () => { await db.set('profile', pr); state.finderProfiled = false; close(); toast('Listo, Brote ya conoce tu hogar 🏡'); done && done(); };
+      el.querySelector('[data-ok]').onclick = async () => { pr.name = el.querySelector('#p-name').value.trim(); await db.set('profile', pr); state.finderProfiled = false; close(); toast('Listo, Brote ya conoce tu hogar 🏡'); done && done(); };
     });
   });
 }
@@ -1816,10 +2011,12 @@ async function viewSOS(q = {}) {
       <div class="field"><span class="label">¿Cuál mata?</span><div class="pick-plants">${(await Promise.all(list.map(async (p) => `<button data-p="${p.id}" class="${p.id === pid ? 'on' : ''}"><span class="pp-img">${await plantImg(p)}</span>${esc(p.name)}</button>`))).join('')}</div></div>
       <div class="field"><span class="label">¿Qué le notas? Puedes elegir varias</span><div class="tagchips sos-chips">${SYMPTOMS.map(([k, l]) => `<button type="button" data-s="${k}" class="${sel.has(k) ? 'on' : ''}">${l}</button>`).join('')}</div></div>
       <button class="btn btn-dark btn-block" data-go ${pid && sel.size ? '' : 'disabled'}>${I.scan} Tomar foto y analizar</button>
+      <button class="btn btn-soft btn-block" data-nophoto ${pid && sel.size ? '' : 'disabled'} style="margin-top:8px">Empezar el plan sin foto</button>
       <p class="hint center" style="margin-top:8px">Después del análisis verás las posibles causas, qué tan seguro está Brote y un plan de 14 días.</p>`);
     $view.querySelectorAll('[data-p]').forEach((b) => b.onclick = () => { pid = b.dataset.p; draw(); });
     $view.querySelectorAll('[data-s]').forEach((b) => b.onclick = () => { const k = b.dataset.s; sel.has(k) ? sel.delete(k) : sel.add(k); draw(); });
     $view.querySelector('[data-go]').onclick = () => { state.sos = { plantId: pid, symptoms: [...sel] }; location.hash = `#/escanear?plant=${pid}`; };
+    $view.querySelector('[data-nophoto]').onclick = async () => { await startRecovery(pid, [...sel], null); confetti(); toast('Plan de recuperación creado 🩺'); location.hash = `#/mata/${pid}`; };
   };
   draw();
 }
@@ -1949,7 +2146,8 @@ async function viewGrowth(q, id) {
     ${monthList.length ? `<div class="section-title"><h2>Mes a mes</h2></div><div class="months">${(await Promise.all(monthList.map(async (ph) => `<figure><img src="${await photoURL(ph.id)}" alt=""><figcaption>${cap(fmtDate(ph.date, { month: 'short', year: 'numeric' }))}</figcaption></figure>`))).join('')}</div>` : ''}
     ${g.heights.length ? `<div class="section-title"><h2>Altura</h2></div><div class="hbars">${g.heights.slice(-8).map((h) => `<div><span style="height:${Math.max(6, (h.value / maxH) * 100)}%"></span><b>${h.value}</b><small>${fmtDate(h.date, { day: 'numeric', month: 'short' })}</small></div>`).join('')}</div>` : ''}
     <div class="section-title"><h2>Compártelo</h2></div>
-    <button class="btn btn-dark btn-block" data-story>${I.share} Crear historia para Instagram</button>`);
+    <p class="small muted" style="margin:-4px 0 10px">Elige una historia para Instagram o WhatsApp:</p>
+    <div class="tpls">${storyTemplates(p, g).map(([k, ic, l, ok]) => `<button data-tpl="${k}" ${ok ? '' : 'disabled'}><span>${ic}</span><b>${l}</b>${ok ? '' : '<small>Aún no</small>'}</button>`).join('')}</div>`);
   const again = () => viewGrowth(q, id);
   $view.querySelectorAll('[data-g]').forEach((b) => b.onclick = async () => {
     const k = b.dataset.g;
@@ -1959,7 +2157,7 @@ async function viewGrowth(q, id) {
     if (k === 'flower') { await db.put('events', { id: uid(), plantId: id, type: 'flower', date: Date.now(), note: g.flowers.length ? 'Volvió a florecer.' : '¡Su primera flor contigo!' }); confetti(); cheer(g.flowers.length ? '¡Floreció otra vez!' : '¡Primera flor! 🌸'); await again(); checkAchievements(); }
   });
   const v = $view.querySelector('[data-video]'); if (v) v.onclick = () => growthVideo(p, g);
-  $view.querySelector('[data-story]').onclick = () => storyCard(p, sp, g);
+  $view.querySelectorAll('[data-tpl]').forEach((b) => b.onclick = () => storyCard(p, sp, g, b.dataset.tpl));
 }
 
 async function drawCover(ctx, img, x, y, w, h) {
@@ -2003,10 +2201,54 @@ async function growthVideo(p, g) {
     requestAnimationFrame(tick);
   });
 }
-async function storyCard(p, sp, g) {
+function storyTemplates(p, g) {
+  return [
+    ['hoy', '🌱', 'Días creciendo juntas', true],
+    ['hoja', '🍃', 'Mi primera hoja nueva', g.leaves >= 1],
+    ['flor', '🌸', 'Mi primera floración', g.flowers.length >= 1],
+    ['ano', '🌳', 'Un año creciendo juntas', g.days >= 365],
+    ['antes', '↔️', 'Así empezó vs. así va', g.photos.length >= 2],
+    ['salve', '💚', 'La mata que logré salvar', !!(p.recovery && p.recovery.done)],
+  ];
+}
+const STORY_TXT = {
+  hoja: ['Mi primera hoja nueva', (p) => `${p.name} me regaló una hojita nueva. 🍃`],
+  flor: ['¡Floreció!', (p, g) => `${p.name} floreció por primera vez el ${fmtDate(g.flowers[0].date, { day: 'numeric', month: 'long' })}. 🌸`],
+  ano: ['Un año creciendo juntas', (p) => `365 días cuidando a ${p.name}. 🌳`],
+  salve: ['La mata que logré salvar', (p) => `${p.name} estuvo mal, le hicimos un plan de 14 días y hoy está mejor. 💚`],
+};
+async function storyCard(p, sp, g, tpl = 'hoy') {
   toast('Preparando tu historia…');
   const W = 1080, H = 1920; const c = document.createElement('canvas'); c.width = W; c.height = H; const ctx = c.getContext('2d');
-  ctx.fillStyle = '#DDEDDC'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = { flor: '#FBE3EA', salve: '#E3F1E6', ano: '#F3EEDC' }[tpl] || '#DDEDDC'; ctx.fillRect(0, 0, W, H);
+  if (tpl === 'antes' && g.photos.length >= 2) {
+    const a = g.photos[0], b = g.photos[g.photos.length - 1];
+    for (const [ph, x, lbl] of [[a, 70, 'Así empezó'], [b, 555, 'Así va']]) {
+      ctx.save(); ctx.beginPath(); ctx.roundRect(x, 160, 455, 900, 40); ctx.clip();
+      try { drawCover(ctx, await loadImg(await photoURL(ph.id, true)), x, 160, 455, 900); } catch { /* */ }
+      ctx.restore();
+      ctx.fillStyle = '#1A4D3B'; ctx.font = '800 44px Nunito, system-ui, sans-serif'; ctx.fillText(lbl, x + 10, 1130);
+      ctx.font = '600 32px Nunito, system-ui, sans-serif'; ctx.fillStyle = '#3F6B5A'; ctx.fillText(cap(fmtDate(ph.date, { day: 'numeric', month: 'short', year: 'numeric' })), x + 10, 1180);
+    }
+    ctx.fillStyle = '#1A4D3B'; ctx.font = '800 80px Nunito, system-ui, sans-serif'; ctx.fillText(p.name.slice(0, 20), 90, 1360);
+    const dd = Math.max(1, Math.floor((b.date - a.date) / DAY));
+    ctx.font = '700 52px Nunito, system-ui, sans-serif'; ctx.fillText(`${dd} días de diferencia 🌱`, 90, 1450);
+    if (g.height && g.firstHeight && g.height > g.firstHeight) { ctx.font = '600 44px Nunito, system-ui, sans-serif'; ctx.fillStyle = '#2E5B49'; ctx.fillText(`De ${g.firstHeight} cm a ${g.height} cm.`, 90, 1530); }
+    ctx.font = '700 40px Nunito, system-ui, sans-serif'; ctx.fillStyle = '#1A4D3B'; ctx.fillText('Cuidada con Brote', 90, 1820);
+    return finishStory(c, p);
+  }
+  if (STORY_TXT[tpl]) {
+    ctx.save(); ctx.beginPath(); ctx.roundRect(80, 120, W - 160, 1150, 64); ctx.clip();
+    try { const url = await photoURL((g.photos[g.photos.length - 1] || {}).id || p.photoId, true); if (!url) throw 0; drawCover(ctx, await loadImg(url), 80, 120, W - 160, 1150); } catch { ctx.fillStyle = '#CFE6D6'; ctx.fillRect(80, 120, W - 160, 1150); }
+    ctx.restore();
+    try { const im = await loadImg(URL.createObjectURL(new Blob([mascot('party').replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="266"')], { type: 'image/svg+xml' }))); ctx.drawImage(im, W - 380, 1150, 300, 266); } catch { /* */ }
+    const [title, line] = STORY_TXT[tpl];
+    ctx.fillStyle = '#1A4D3B'; ctx.font = '800 76px Nunito, system-ui, sans-serif';
+    wrapText(ctx, title, 90, 1400, W - 440, 84);
+    ctx.font = '600 46px Nunito, system-ui, sans-serif'; ctx.fillStyle = '#2E5B49'; wrapText(ctx, line(p, g), 90, 1600, W - 180, 62);
+    ctx.font = '700 40px Nunito, system-ui, sans-serif'; ctx.fillStyle = '#1A4D3B'; ctx.fillText('Cuidada con Brote', 90, 1820);
+    return finishStory(c, p);
+  }
   ctx.save(); ctx.beginPath(); ctx.roundRect(80, 120, W - 160, 1150, 64); ctx.clip();
   try { const url = await photoURL((g.photos[g.photos.length - 1] || {}).id || p.photoId, true); if (!url) throw 0; drawCover(ctx, await loadImg(url), 80, 120, W - 160, 1150); }
   catch { ctx.fillStyle = '#CFE6D6'; ctx.fillRect(80, 120, W - 160, 1150); try { const im = await loadImg(URL.createObjectURL(new Blob([plantArt(sp?.style, hashCode(p.id)).replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg" width="700" height="700"')], { type: 'image/svg+xml' }))); ctx.drawImage(im, 190, 340, 700, 700); } catch { /* */ } }
@@ -2022,11 +2264,19 @@ async function storyCard(p, sp, g) {
   for (const w of words) { if (ctx.measureText(row + w).width > W - 180) { ctx.fillText(row, 90, y); row = ''; y += 62; } row += w + ' '; }
   ctx.fillText(row, 90, y);
   ctx.font = '700 40px Nunito, system-ui, sans-serif'; ctx.fillStyle = '#1A4D3B'; ctx.fillText('Cuidada con Brote', 90, 1820);
+  return finishStory(c, p);
+}
+function wrapText(ctx, text, x, y, maxW, lh) {
+  let row = '';
+  for (const w of String(text).split(' ')) { if (row && ctx.measureText(row + w).width > maxW) { ctx.fillText(row.trim(), x, y); row = ''; y += lh; } row += w + ' '; }
+  ctx.fillText(row.trim(), x, y); return y;
+}
+async function finishStory(c, p, name) {
   const blob = await new Promise((ok) => c.toBlob(ok, 'image/png'));
-  const file = new File([blob], `${p.name.replace(/[^\p{L}\p{N} _-]/gu, '') || 'mi-mata'} historia.png`, { type: 'image/png' });
+  const file = new File([blob], `${(name || p?.name || 'brote').replace(/[^\p{L}\p{N} _-]/gu, '') || 'brote'} historia.png`, { type: 'image/png' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; } }
   const url = URL.createObjectURL(blob);
-  sheet(`<h2>Tu historia</h2><img src="${url}" alt="" style="width:100%;border-radius:18px"><div style="height:12px"></div><a class="btn btn-dark btn-block" href="${url}" download="${esc(file.name)}">Descargar imagen</a>`);
+  sheet(`<h2>Tu historia</h2><img src="${url}" alt=""><div style="height:12px"></div><a class="btn btn-dark btn-block" href="${url}" download="${esc(file.name)}">Descargar imagen</a>`);
 }
 
 // ================= Modo vacaciones =================
@@ -2080,7 +2330,7 @@ async function viewVacation() {
         <button class="btn btn-soft btn-block" data-link>${I.link} ${trip && trip.id ? 'Crear un enlace nuevo para marcar tareas' : 'Crear enlace para que marque las tareas'}</button>
       </div>
       <p class="hint">Con el enlace, la otra persona marca lo que hizo sin instalar nada. Vence 3 días después de que vuelvas.</p>
-      ${trip && trip.id && status && status.items ? `<div class="section-title"><h2>Lo que han marcado</h2></div><div class="list">${status.items.map((it) => `<div class="row"><span class="ico water">${status.done && status.done[it.key] ? I.check : I.water}</span><div class="grow"><div class="title">${esc(it.plant)}</div><div class="sub">${cap(fmtDate(it.date, { weekday: 'short', day: 'numeric' }))} · ${status.done && status.done[it.key] ? 'Hecho ' + relDays(status.done[it.key]) : 'Pendiente'}</div></div></div>`).join('')}</div>
+      ${trip && trip.id && status && status.items ? `<div class="section-title"><h2>Lo que han marcado</h2></div><div class="list">${status.items.map((it) => { const d = status.done && status.done[it.key]; const t = d && typeof d === 'object' ? d.t : d; return `<div class="row"><span class="ico water">${d ? I.check : I.water}</span><div class="grow"><div class="title">${esc(it.plant)}</div><div class="sub">${cap(fmtDate(it.date, { weekday: 'short', day: 'numeric' }))} · ${d ? 'Revisada ' + relDays(t) : 'Pendiente'}${d && d.note ? ` · “${esc(d.note)}”` : ''}</div>${d && d.photo ? `<img class="trip-ph" src="data:image/jpeg;base64,${d.photo}" alt="Foto enviada">` : ''}</div></div>`; }).join('')}</div>
         <div class="card-note small">Enlace: <b>brote-jardin.pages.dev/cuidar.html#${esc(trip.id)}</b></div>
         <button class="btn btn-soft btn-block" data-apply style="margin-top:10px">${I.check} Pasar los riegos hechos a mi agenda</button>` : ''}`);
     $view.querySelector('#vf').onchange = (e) => { if (e.target.value) { from = parse(e.target.value); if (to < from) to = from; draw(); } };
@@ -2088,8 +2338,11 @@ async function viewVacation() {
     $view.querySelector('[data-link]').onclick = async (ev) => {
       ev.currentTarget.setAttribute('disabled', '');
       const its = []; for (const { p, sp, dates } of items) for (const d of dates) its.push({ key: `${p.id}-${d}`, pid: p.id, plant: p.name, place: p.location || '', date: d, tip: (sp?.water || '').split('.')[0] });
+      const pr = await getProfile();
+      const cards = [];
+      for (const { p, sp } of items) cards.push({ pid: p.id, name: p.name, place: p.location || '', tip: (sp?.water || 'Revisa la tierra antes de regar').split('.')[0], sun: (sp?.levels || []).includes(3) ? 'Me gusta el sol: déjame en mi lugar junto a la ventana.' : 'Déjame en mi lugar habitual, sin sol directo.', img: p.photoId ? await photoBase64(p.photoId, 280) : '' });
       try {
-        const r = await (await fetch('/api/trip', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ from, to, items: its, note: 'Gracias por cuidar mis matas 💚' }) })).json();
+        const r = await (await fetch('/api/trip', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ from, to, items: its, plants: cards, owner: pr.name || '', note: 'Gracias por cuidar mis matas 💚' }) })).json();
         if (!r.id) throw new Error(r.error || 'No se pudo crear');
         await db.set('trip', { id: r.id, from, to });
         const link = `https://brote-jardin.pages.dev/cuidar.html#${r.id}`;
@@ -2101,7 +2354,7 @@ async function viewVacation() {
     const ap = $view.querySelector('[data-apply]');
     if (ap) ap.onclick = async () => {
       let n = 0;
-      for (const it of status.items) { const t = status.done && status.done[it.key]; if (!t) continue; const p = await db.get('plants', it.pid); if (!p) continue; const evs = await db.eventsFor(p.id); if (evs.some((e) => e.type === 'water' && Math.abs(e.date - t) < 3600e3)) continue; await logCare(p, 'water', t); n++; }
+      for (const it of status.items) { const dd = status.done && status.done[it.key]; const t = dd && typeof dd === 'object' ? dd.t : dd; if (!t) continue; const p = await db.get('plants', it.pid); if (!p) continue; const evs = await db.eventsFor(p.id); if (evs.some((e) => e.type === 'water' && Math.abs(e.date - t) < 3600e3)) continue; await logCare(p, 'water', t); n++; }
       toast(n ? `💧 ${plural(n, 'riego anotado', 'riegos anotados')}` : 'Ya estaban anotados');
     };
   };
@@ -2144,7 +2397,9 @@ async function viewLight(q = {}) {
         <button class="btn btn-soft btn-sm" data-cam>${I.camera} ${cam === null ? 'Medir con la cámara (aproximado)' : `Medido: ${cam < 35 ? 'oscuro' : cam < 90 ? 'tenue' : cam < 170 ? 'luminoso' : 'muy luminoso'} · medir otra vez`}</button></div>
       <p class="hint">La cámara ajusta la luz sola, así que la medición es orientativa. Las preguntas pesan más.</p>
       ${lv !== null ? `<div class="light-result lv${lv}"><b>${LIGHT_LEVELS[lv]}</b><span>${['Casi sin luz natural.', 'Luz suave, sin sol.', 'Luz indirecta brillante.', 'Sol directo varias horas.'][lv]}</span></div>
-        ${picks.length ? `<div class="section-title"><h2>Este rincón podría ser ideal para</h2></div><div class="list">${(await Promise.all(picks.map(async (s) => `<a class="row" href="#/guia/${s.id}" style="text-decoration:none;color:inherit"><div class="thumb">${await speciesImg(s)}</div><div class="grow"><div class="title">${esc(s.name)}</div><div class="sub">${s.easy ? 'Fácil · ' : ''}${s.toxic ? 'Tóxica para mascotas' : 'Segura para mascotas'}</div></div></a>`))).join('')}</div>` : ''}` : ''}`);
+        ${lv === 0 ? `<div class="banner light-warn" style="margin-top:10px">${I.alert}<span>${DARK_MSG}<span class="bl-acts"><button class="link-btn" data-lighthelp>Opciones de iluminación</button></span></span></div>` : ''}
+        <div class="card-note small" style="margin-top:10px"><b>Para aprovechar mejor este rincón:</b> ${['un bombillo LED blanco de 8 a 12 horas al día hace la diferencia; sin él, solo aguantan unas pocas.', 'acércalas lo más posible a la ventana y limpia sus hojas; una pared clara ayuda a reflejar luz.', 'cuida que el sol de la tarde no les dé directo a través del vidrio; una cortina delgada lo suaviza.', 'riega más seguido en días calurosos y evita mojar las hojas a pleno sol.'][lv]}</div>
+        ${picks.length ? `<div class="section-title"><h2>${lv === 0 ? 'Las que mejor aguantan aquí (con algo de luz extra)' : 'Este rincón podría ser ideal para'}</h2></div><div class="list">${(await Promise.all(picks.map(async (s) => `<a class="row" href="#/guia/${s.id}" style="text-decoration:none;color:inherit"><div class="thumb">${await speciesImg(s)}</div><div class="grow"><div class="title">${esc(s.name)}</div><div class="sub">${s.easy ? 'Fácil · ' : ''}${s.toxic ? 'Tóxica para mascotas' : 'Segura para mascotas'}</div></div></a>`))).join('')}</div>` : ''}` : ''}`);
     hydrateWiki();
     $view.querySelectorAll('[data-d]').forEach((b) => b.onclick = () => { dist = b.dataset.d; draw(); });
     $view.querySelectorAll('[data-s]').forEach((b) => b.onclick = () => { sun = b.dataset.s; draw(); });
@@ -2210,6 +2465,7 @@ async function viewAlbum() {
   for (const s of list) { const k = (s.latin || s.commonName || '?').toLowerCase(); species.set(k, (species.get(k) || 0) + 1); }
   const places = new Set(list.map((s) => (s.place || '').trim().toLowerCase()).filter(Boolean));
   const share = await db.setting('albumShare', null);
+  const pass = await passportTabs(list);
   render(`${backBar('#/')}
     <div class="album-head"><div><h1 class="page-title" style="margin:0">Mi álbum de exploración</h1><p class="page-sub" style="margin:4px 0 0">Las matas que encuentras en caminatas y viajes. No son de tu jardín: son tus hallazgos.</p></div></div>
     <div class="gstats" style="grid-template-columns:repeat(3,minmax(0,1fr))">
@@ -2217,14 +2473,21 @@ async function viewAlbum() {
       <div><b>${list.length}</b><span>${list.length === 1 ? 'hallazgo' : 'hallazgos'}</span></div>
       <div><b>${places.size}</b><span>${places.size === 1 ? 'lugar' : 'lugares'}</span></div>
     </div>
+    ${pass.stats.natives || pass.stats.families ? `<p class="small muted center" style="margin:8px 0 0">🇨🇴 ${plural(pass.stats.natives, 'nativa', 'nativas')} de Colombia · ${plural(pass.stats.families, 'familia botánica', 'familias botánicas')}</p>` : ''}
     <button class="btn btn-dark btn-block" data-new style="margin-top:14px">${I.camera} Nuevo hallazgo</button>
-    ${list.length ? `<div class="album-grid">${(await Promise.all(list.map(async (s) => `<a class="acard" href="#/hallazgo/${s.id}"><img src="${await photoURL(s.photoId)}" alt=""><div><b>${esc(s.commonName || s.latin || 'Sin identificar')}</b><small>${esc(s.place || '')}${s.place ? ' · ' : ''}${fmtDate(s.date, { day: 'numeric', month: 'short', year: 'numeric' })}</small></div></a>`))).join('')}</div>
+    ${list.length ? pass.html : ''}
+    ${list.length && pass.tab !== 'fotos' ? '' : list.length ? `<div class="album-grid">${(await Promise.all(list.map(async (s) => `<a class="acard" href="#/hallazgo/${s.id}"><img src="${await photoURL(s.photoId)}" alt=""><div><b>${esc(s.commonName || s.latin || 'Sin identificar')}</b><small>${esc(s.place || '')}${s.place ? ' · ' : ''}${fmtDate(s.date, { day: 'numeric', month: 'short', year: 'numeric' })}</small></div></a>`))).join('')}</div>
       <div class="section-title"><h2 style="font-size:22px">Compártelo</h2></div>
       <div class="card-note small album-share"><p style="margin:0 0 14px">Crea un enlace de tu álbum para mostrárselo a tus amigos o a tu grupo de caminatas. Solo lo ve quien tenga el enlace.</p>
         <button class="btn btn-soft btn-block" data-pub>${I.link} ${share ? 'Actualizar y compartir mi álbum' : 'Crear enlace de mi álbum'}</button>
+        <button class="btn btn-ghost btn-block" data-poster style="margin-top:6px">${I.download} Descargar mi pasaporte botánico</button>
         ${share ? `<p class="hint" style="margin:8px 0 0">Tu álbum: <b>brote-jardin.pages.dev/album.html#${esc(share.id)}</b> · <button class="link-btn" data-unpub>Dejar de compartir</button></p>` : ''}</div>`
       : `<div class="empty album-empty">${mascot('happy', 'mascot big')}<p><b>Tu primer hallazgo te espera.</b><br>La próxima vez que salgas a caminar y veas una mata curiosa, tómale una foto. Brote la identifica y la guarda aquí con el lugar y la fecha.</p></div>`}`);
   $view.querySelector('[data-new]').onclick = newSighting;
+  $view.querySelectorAll('[data-at]').forEach((b) => b.onclick = () => { state.albumTab = b.dataset.at; viewAlbum(); });
+  if (pass.tab === 'mapa') drawAlbumMap(list);
+  $view.querySelectorAll('.coll-row [data-ph]').forEach(async (a) => { const u = await photoURL(a.dataset.ph); if (u) a.style.backgroundImage = `url("${u}")`; });
+  const dl = $view.querySelector('[data-poster]'); if (dl) dl.onclick = () => albumPoster(list);
   const pub = $view.querySelector('[data-pub]');
   if (pub) pub.onclick = () => publishAlbum(pub);
   const un = $view.querySelector('[data-unpub]');
@@ -2252,7 +2515,8 @@ async function newSighting() {
     el.querySelector('[data-save]').onclick = async () => {
       const o = opts && chosen >= 0 ? opts[chosen] : null;
       const typed = el.querySelector('#sn').value.trim();
-      const s = { id: uid(), photoId, date: Date.now(), place: el.querySelector('#sp').value.trim(), note: el.querySelector('#sx').value.trim(), commonName: typed || o?.commonName || '', latin: o?.latin || '', score: o?.score || null };
+      const s = { id: uid(), photoId, date: Date.now(), place: el.querySelector('#sp').value.trim(), note: el.querySelector('#sx').value.trim(), commonName: typed || o?.commonName || '', latin: o?.latin || '', family: o?.family || '', score: o?.score || null };
+      if (s.place) geocodePlace(s.place).then(async (g) => { if (g) { s.geo = g; s.geoTried = true; await db.put('sightings', s); } });
       const before = (await sightings()).some((x) => x.latin && x.latin === s.latin);
       await db.put('sightings', s);
       close();
@@ -2262,7 +2526,7 @@ async function newSighting() {
     try {
       const b64 = await photoBase64(photoId, 1024);
       const res = await identifyPhoto([b64]);
-      opts = (res || []).filter((x) => x.latin).slice(0, 3).map((x) => ({ commonName: x.commonNames?.[0] || x.latin, latin: x.latin, score: Math.round(x.score * 100) }));
+      opts = (res || []).filter((x) => x.latin).slice(0, 3).map((x) => ({ commonName: x.commonNames?.[0] || x.latin, latin: x.latin, family: x.family || '', score: Math.round(x.score * 100) }));
       if (!opts.length || opts[0].score < 10) chosen = opts.length ? 0 : -1;
     } catch { opts = []; chosen = -1; }
     if (el.isConnected) draw(el);
@@ -2338,6 +2602,435 @@ async function publishAlbum(btn) {
     viewAlbum();
   } catch (e) { toast(e.message); btn.removeAttribute('disabled'); }
 }
+
+// ================= Mi vivero: hijitos, esquejes y su árbol familiar =================
+const CUT_METHODS = [['agua', 'Esqueje en agua'], ['tierra', 'Esqueje en tierra'], ['hijuelo', 'Hijuelo'], ['division', 'División'], ['hoja', 'Hoja'], ['semilla', 'Semilla']];
+const CUT_STATUS = [['recien', 'Recién cortado', '✂️'], ['raices', 'Primeras raíces', '🌱'], ['listo', 'Raíces listas', '🌿'], ['plantado', 'Ya en tierra', '🪴'], ['mata', 'Ya es una mata', '🌳'], ['regalado', 'En otro hogar', '🎁']];
+const cutStatus = (k) => CUT_STATUS.find((x) => x[0] === k) || CUT_STATUS[0];
+const CUT_TIPS = {
+  agua: 'Cambia el agua cada semana y deja el nudo sumergido. Cuando las raíces midan 3–5 cm, pásalo a tierra.',
+  tierra: 'Mantén la tierra apenas húmeda, nunca encharcada, y en luz indirecta. Si al jalarlo suave hay resistencia, ya echó raíces.',
+  hijuelo: 'Sepáralo cuando tenga raíces propias y déjalo secar un día antes de sembrarlo si es suculenta.',
+  division: 'Riega poco la primera semana y no la pongas al sol directo mientras se recupera.',
+  hoja: 'Paciencia: las hojas tardan semanas en echar raíces y una plantita nueva. Tierra apenas húmeda.',
+  semilla: 'Mantén el semillero húmedo y tapado con plástico hasta que germinen; luego dale luz.',
+};
+async function cuttingsList() { try { return (await db.all('cuttings')).sort((a, b) => b.start - a.start); } catch { return []; } }
+async function cuttingImg(c) {
+  const url = c.photoId ? await photoURL(c.photoId) : null;
+  if (url) return `<img src="${url}" alt="" loading="lazy">`;
+  const mom = c.parentId ? await db.get('plants', c.parentId) : null;
+  const sp = await speciesById(c.speciesId || mom?.speciesId);
+  return plantArt(sp?.style || 'Vertical', hashCode(c.id));
+}
+function cuttingSheet(parent, existing, done) {
+  const c = existing ? { ...existing } : { id: uid(), parentId: parent?.id || null, speciesId: parent?.speciesId || null, name: parent ? `${parent.name.replace(/a$/, '')}ita` : '', method: 'agua', start: Date.now(), status: 'recien', destiny: '', notes: '' };
+  const pad = (n) => String(n).padStart(2, '0'); const d0 = new Date(c.start);
+  sheet(`<h2>${existing ? 'Editar hijito' : `Le saqué un hijito${parent ? ' a ' + esc(parent.name) : ''}`}</h2>
+    <div class="field"><label for="cn">Nombre del hijito</label><input id="cn" class="input" value="${esc(c.name)}" placeholder="Ej: Monita"></div>
+    <div class="field"><span class="label">Método</span><div class="seg wrap" id="cm">${CUT_METHODS.map(([k, l]) => `<button type="button" data-v="${k}" class="${k === c.method ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    <div class="field"><label for="cd">Fecha de inicio</label><input type="date" id="cd" class="input" value="${d0.getFullYear()}-${pad(d0.getMonth() + 1)}-${pad(d0.getDate())}"></div>
+    <div class="field"><span class="label">Estado</span><div class="seg wrap" id="cs">${CUT_STATUS.map(([k, l, ic]) => `<button type="button" data-v="${k}" class="${k === c.status ? 'on' : ''}">${ic} ${l}</button>`).join('')}</div></div>
+    <div class="field"><label for="cx">Destino</label><input id="cx" class="input" value="${esc(c.destiny || '')}" placeholder="Ej: Regalo para mi mamá"></div>
+    <button class="btn btn-soft btn-block" data-ph>${I.camera} ${c.photoId ? 'Cambiar foto' : 'Agregar foto'}</button>
+    <div style="height:10px"></div><button class="btn btn-dark btn-block" data-ok>Guardar</button>`, (el, close) => {
+    ['cm', 'cs'].forEach((id) => el.querySelectorAll(`#${id} button`).forEach((b) => b.onclick = () => { if (id === 'cm') c.method = b.dataset.v; else c.status = b.dataset.v; el.querySelectorAll(`#${id} button`).forEach((x) => x.classList.toggle('on', x === b)); }));
+    el.querySelector('[data-ph]').onclick = async () => { const f = await pickPhoto(); if (f) { c.photoId = await savePhoto(f); toast('Foto lista'); } };
+    el.querySelector('[data-ok]').onclick = async () => {
+      c.name = el.querySelector('#cn').value.trim() || 'Hijito'; c.destiny = el.querySelector('#cx').value.trim();
+      const v = el.querySelector('#cd').value; if (v) { const [y, m, d] = v.split('-').map(Number); c.start = new Date(y, m - 1, d, 9).getTime(); }
+      const prev = existing?.status;
+      c.history = [...(c.history || []), ...(prev !== c.status ? [{ status: c.status, date: Date.now() }] : [])];
+      await db.put('cuttings', c);
+      if (!existing && parent) await db.put('events', { id: uid(), plantId: parent.id, type: 'note', date: Date.now(), note: `Le saqué un hijito: ${c.name}.` });
+      close();
+      if (c.status === 'regalado' && prev !== 'regalado') { confetti(); cheer('¡Qué bonito regalo! 🎁'); } else if (c.status === 'raices' && prev !== 'raices') cheer('¡Primeras raíces! 🌱'); else cheer(existing ? '¡Guardado!' : '¡Bienvenido al vivero!');
+      done && done(c);
+    };
+  });
+}
+async function viewNursery() {
+  const list = await cuttingsList();
+  const moms = await plants();
+  const active = list.filter((c) => !['regalado', 'mata'].includes(c.status));
+  const gifted = list.filter((c) => c.status === 'regalado');
+  const grown = list.filter((c) => c.status === 'mata');
+  const byMom = {};
+  for (const c of list) (byMom[c.parentId || '_'] ||= []).push(c);
+  const card = async (c) => { const [, l, ic] = cutStatus(c.status); const mom = moms.find((m) => m.id === c.parentId); return `<a class="cut" href="#/vivero/${c.id}"><div class="thumb">${await cuttingImg(c)}</div><div class="grow"><b>${esc(c.name)}</b><small>${ic} ${l}${mom ? ` · hijito de ${esc(mom.name)}` : ''}</small><small>${(CUT_METHODS.find((m) => m[0] === c.method) || ['', ''])[1]} · ${plural(Math.max(0, Math.floor((Date.now() - c.start) / DAY)), 'día', 'días')}${c.destiny ? ' · ' + esc(c.destiny) : ''}</small></div></a>`; };
+  render(`${backBar('#/')}
+    <h1 class="page-title">Mi vivero</h1><p class="page-sub">Tus esquejes e hijitos: desde que los cortas hasta que crecen en tu casa o en otros hogares.</p>
+    <div class="gstats" style="grid-template-columns:repeat(3,minmax(0,1fr))"><div><b>${active.length}</b><span>creciendo</span></div><div><b>${grown.length}</b><span>ya son matas</span></div><div><b>${gifted.length}</b><span>en otros hogares</span></div></div>
+    <div class="section-title"><h2 style="font-size:20px">Sacar un hijito de…</h2></div>
+    <div class="pick-plants">${(await Promise.all(moms.map(async (p) => `<button data-mom="${p.id}"><span class="pp-img">${await plantImg(p)}</span>${esc(p.name)}</button>`))).join('')}</div>
+    ${active.length ? `<div class="section-title"><h2 style="font-size:20px">Creciendo</h2></div><div class="cuts">${(await Promise.all(active.map(card))).join('')}</div>` : `<div class="card-note small" style="margin-top:14px">Cuando le saques un esqueje o un hijito a una mata, regístralo aquí. Brote te recuerda revisarlo cada semana y te dice qué hacer según el método.</div>`}
+    ${grown.length + gifted.length ? `<div class="section-title"><h2 style="font-size:20px">Ya crecieron</h2></div><div class="cuts">${(await Promise.all([...grown, ...gifted].map(card))).join('')}</div>` : ''}
+    ${Object.keys(byMom).filter((k) => k !== '_').length ? `<div class="section-title"><h2 style="font-size:20px">Árbol familiar</h2></div><div class="tree">${(await Promise.all(Object.entries(byMom).filter(([k]) => k !== '_').map(async ([mid, kids]) => { const m = moms.find((x) => x.id === mid); if (!m) return ''; return `<div class="tnode"><div class="tmom"><span class="tav">${await plantImg(m)}</span><b>${esc(m.name)}</b><small>${plural(kids.length, 'hijito', 'hijitos')}${kids.filter((k) => k.status === 'regalado').length ? ` · ${kids.filter((k) => k.status === 'regalado').length} en otros hogares` : ''}</small></div><div class="tkids">${(await Promise.all(kids.map(async (k) => `<a href="#/vivero/${k.id}" class="tkid"><span class="tav">${await cuttingImg(k)}</span><span>${esc(k.name)}</span><em>${cutStatus(k.status)[2]}</em></a>`))).join('')}</div></div>`; }))).join('')}</div>` : ''}`);
+  $view.querySelectorAll('[data-mom]').forEach((b) => b.onclick = async () => cuttingSheet(await db.get('plants', b.dataset.mom), null, () => viewNursery()));
+}
+async function viewCutting(q, id) {
+  const c = await db.get('cuttings', id); if (!c) { location.hash = '#/vivero'; return; }
+  const mom = c.parentId ? await db.get('plants', c.parentId) : null;
+  const [, sl, si] = cutStatus(c.status);
+  const days = Math.max(0, Math.floor((Date.now() - c.start) / DAY));
+  render(`${backBar('#/vivero')}
+    <div class="cut-hero"><div class="thumb big">${await cuttingImg(c)}</div><div><h1 class="page-title" style="margin:0">${esc(c.name)}</h1><p class="page-sub" style="margin:4px 0 0">${si} ${sl} · ${plural(days, 'día', 'días')}${mom ? `<br>Hijito de <a href="#/mata/${mom.id}">${esc(mom.name)}</a>` : ''}</p></div></div>
+    <div class="steps-line">${CUT_STATUS.filter((x) => x[0] !== 'regalado').map(([k, l, ic], i, arr) => `<div class="${CUT_STATUS.findIndex((y) => y[0] === c.status) >= i ? 'on' : ''}"><span>${ic}</span><small>${l}</small></div>`).join('')}</div>
+    <div class="card-note small" style="margin-top:14px"><b>${(CUT_METHODS.find((m) => m[0] === c.method) || ['', 'Esqueje'])[1]}:</b> ${CUT_TIPS[c.method] || ''}</div>
+    ${c.destiny ? `<p style="margin:14px 0 0">🎁 <b>Destino:</b> ${esc(c.destiny)}</p>` : ''}
+    <div class="stack" style="margin-top:16px">
+      <button class="btn btn-dark btn-block" data-check>${I.check} Ya lo revisé esta semana</button>
+      <button class="btn btn-soft btn-block" data-edit>Cambiar estado, foto o destino</button>
+      ${c.status === 'listo' || c.status === 'plantado' ? '<button class="btn btn-soft btn-block" data-grow>🌳 Ya es una mata: pasarla a mi jardín</button>' : ''}
+      <button class="btn btn-ghost btn-block" data-del style="color:#B3261E">Borrar</button>
+    </div>`);
+  $view.querySelector('[data-check]').onclick = async () => { c.lastCheck = Date.now(); await db.put('cuttings', c); cheer('¡Anotado! Te recuerdo en una semana'); updateBadge(); };
+  $view.querySelector('[data-edit]').onclick = () => cuttingSheet(mom, c, () => viewCutting(q, id));
+  const g = $view.querySelector('[data-grow]');
+  if (g) g.onclick = async () => {
+    const sp = await speciesById(c.speciesId || mom?.speciesId);
+    const p = { id: uid(), name: c.name, speciesId: c.speciesId || mom?.speciesId || null, location: mom?.location || '', place: mom?.place || 'interior', light: mom?.light ?? 2, waterEvery: sp?.waterDays || mom?.waterEvery || 7, feedEvery: sp?.feedDays || 30, waterAuto: true, lastWatered: Date.now(), created: Date.now(), notes: mom ? `Hijito de ${mom.name}.` : '', photoId: c.photoId || null, parentId: mom?.id || null };
+    await db.put('plants', p); await db.put('events', { id: uid(), plantId: p.id, type: 'created', date: Date.now(), note: mom ? `Nació de ${mom.name}.` : '' });
+    c.status = 'mata'; c.plantId = p.id; await db.put('cuttings', c);
+    confetti(); toast(`🌳 ${c.name} ya está en tu jardín`); location.hash = `#/mata/${p.id}`;
+  };
+  $view.querySelector('[data-del]').onclick = async () => { if (!(await confirmSheet('¿Borrar este hijito?', 'Se quita del vivero.', 'Borrar', true))) return; await db.del('cuttings', id); location.hash = '#/vivero'; };
+}
+
+// ================= Inicio emocional: recuerdos, crecimiento, recuperación y familia =================
+function agoText(ms) {
+  const d = Math.floor(ms / DAY);
+  if (d >= 365) { const y = Math.floor(d / 365); return y === 1 ? 'un año' : `${y} años`; }
+  if (d >= 60) return `${Math.round(d / 30)} meses`;
+  if (d >= 30) return 'un mes';
+  return plural(d, 'día', 'días');
+}
+async function emotionalCards(list) {
+  if (!list.length) return '';
+  const out = [];
+  for (const p of list.filter((x) => x.recovery && !x.recovery.done)) {
+    const r = p.recovery; const st = r.steps.find((x) => !x.done);
+    const dayN = Math.min(14, Math.floor((Date.now() - r.start) / DAY) + 1);
+    const due = st ? daysFromToday(startOfDay(r.start) + (st.d - 1) * DAY) : 0;
+    out.push(`<a class="emo rec" href="#/mata/${p.id}"><div class="emo-ph">${await plantImg(p)}</div><div><b>🩺 ${esc(p.name)} se está recuperando</b><span>Día ${dayN} de 14${st ? ` · Próximo: ${st.t.toLowerCase()} ${due <= 0 ? 'hoy' : due === 1 ? 'mañana' : `en ${due} días`}` : ''}</span><div class="emo-bar"><i style="width:${Math.round((dayN / 14) * 100)}%"></i></div></div></a>`);
+  }
+  const extra = [];
+  const today = new Date();
+  for (const p of list) {
+    const c = new Date(p.created); const age = Date.now() - p.created;
+    if (age >= 28 * DAY && c.getDate() === today.getDate()) {
+      const ev = await db.eventsFor(p.id); const ph = (await photoList(p, ev))[0];
+      extra.push({ w: 10, html: `<a class="emo mem" href="#/crecimiento/${p.id}">${ph ? `<div class="emo-ph"><img src="${await photoURL(ph.id)}" alt=""></div>` : ''}<div><b>🥹 Un día como hoy llegó ${esc(p.name)} a tu casa</b><span>Hace ${agoText(age)}. ¿Te acuerdas de lo pequeña que era?</span><em>Ver cómo ha cambiado →</em></div></a>` });
+    }
+  }
+  for (const p of list) {
+    const g = await growthData(p);
+    const dh = g.height && g.firstHeight ? Math.round((g.height - g.firstHeight) * 10) / 10 : 0;
+    if (dh > 0 || g.leaves >= 2) {
+      const bits = [dh > 0 ? `llegó con ${g.firstHeight} cm y hoy mide ${g.height} cm` : '', g.leaves ? `tiene ${plural(g.leaves, 'hoja nueva', 'hojas nuevas')}` : ''].filter(Boolean);
+      extra.push({ w: 2 + dh / 10 + g.leaves / 5, html: `<a class="emo grow" href="#/crecimiento/${p.id}"><div class="emo-ph">${await plantImg(p)}</div><div><b>🌿 ¡Mira cuánto ha crecido ${esc(p.name)}!</b><span>Hace ${agoText(Date.now() - p.created)} ${bits.join(' y ')}.</span><em>Ver su evolución →</em></div></a>` });
+    }
+  }
+  const cuts = await cuttingsList();
+  const byMom = {}; for (const c of cuts) if (c.parentId) (byMom[c.parentId] ||= []).push(c);
+  for (const [mid, kids] of Object.entries(byMom)) {
+    const m = list.find((x) => x.id === mid); if (!m || kids.length < 2) continue;
+    const away = kids.filter((k) => k.status === 'regalado').length;
+    extra.push({ w: 1.5, html: `<a class="emo fam" href="#/vivero"><div class="emo-ph">${await plantImg(m)}</div><div><b>🥹 ${esc(m.name)} ya tiene ${kids.length} hijitos</b><span>${away ? `${away === 1 ? 'Uno está creciendo' : `${away} están creciendo`} en otros hogares.` : 'Todos están creciendo contigo.'}</span><em>Ver su árbol familiar →</em></div></a>` });
+  }
+  if (extra.length) {
+    extra.sort((a, b) => b.w - a.w);
+    const pick = extra[0].w >= 3 ? extra[0] : extra[new Date().getDate() % extra.length];
+    out.push(pick.html);
+  }
+  return out.length ? `<div class="emos">${out.join('')}</div>` : '';
+}
+
+// ================= Mi año (o mes) en Brote =================
+async function periodStats(from, to) {
+  const list = (await plants()).filter((p) => !p.demo);
+  const ids = new Set(list.map((p) => p.id));
+  const evs = (await db.all('events')).filter((e) => ids.has(e.plantId) && e.date >= from && e.date <= to);
+  const atStart = list.filter((p) => p.created < from).length;
+  const atEnd = list.filter((p) => p.created <= to).length;
+  const cuts = await cuttingsList();
+  const sights = (await db.all('sightings')).filter((x) => x.date >= from && x.date <= to);
+  let top = null;
+  for (const p of list) {
+    const pe = evs.filter((e) => e.plantId === p.id);
+    const hs = pe.filter((e) => e.type === 'height').sort((a, b) => a.date - b.date);
+    const score = (hs.length >= 2 ? hs[hs.length - 1].value - hs[0].value : 0) + pe.filter((e) => e.type === 'leaf').length * 3;
+    if (score > 0 && (!top || score > top.score)) top = { p, score, cm: hs.length >= 2 ? Math.round((hs[hs.length - 1].value - hs[0].value) * 10) / 10 : 0, leaves: pe.filter((e) => e.type === 'leaf').length };
+  }
+  const photos = evs.filter((e) => e.photoId).map((e) => ({ id: e.photoId, date: e.date }));
+  return {
+    plants: atEnd, added: list.filter((p) => p.created >= from && p.created <= to).length,
+    leaves: evs.filter((e) => e.type === 'leaf').length, flowers: evs.filter((e) => e.type === 'flower').length,
+    saved: list.filter((p) => p.recovery && p.recovery.done && p.recovery.done >= from && p.recovery.done <= to).length,
+    gifted: cuts.filter((c) => (c.history || []).some((h) => h.status === 'regalado' && h.date >= from && h.date <= to) || (c.status === 'regalado' && c.start >= from && c.start <= to)).length,
+    cuttings: cuts.filter((c) => c.start >= from && c.start <= to).length,
+    memories: photos.length + sights.length, photos,
+    waterings: evs.filter((e) => e.type === 'water').length,
+    finds: sights.length, species: new Set(sights.map((x) => x.latin || x.commonName)).size,
+    top, growth: atStart >= 3 ? Math.min(300, Math.round(((atEnd - atStart) / atStart) * 100)) : null,
+  };
+}
+async function viewSummary() {
+  const mode = state.sumMode || 'ano';
+  const now = new Date();
+  const from = mode === 'ano' ? new Date(now.getFullYear(), 0, 1).getTime() : new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  const st = await periodStats(from, Date.now());
+  const label = mode === 'ano' ? `tu ${now.getFullYear()}` : `tu ${now.toLocaleDateString('es-CO', { month: 'long' })}`;
+  const slides = [
+    ['🪴', st.plants, plural(st.plants, 'mata hizo parte de tu hogar', 'matas hicieron parte de tu hogar').replace(/^\d+ /, ''), st.added ? `${st.added} llegaron este ${mode === 'ano' ? 'año' : 'mes'}` : ''],
+    ['🍃', st.leaves, st.leaves === 1 ? 'hoja nueva registrada' : 'hojas nuevas registradas', ''],
+    ['🌸', st.flowers, st.flowers === 1 ? 'floración celebrada' : 'floraciones celebradas', ''],
+    ['🩺', st.saved, st.saved === 1 ? 'mata que ayudaste a recuperar' : 'matas que ayudaste a recuperar', ''],
+    ['🌱', st.gifted || st.cuttings, st.gifted ? (st.gifted === 1 ? 'esqueje regalado' : 'esquejes regalados') : (st.cuttings === 1 ? 'hijito empezado' : 'hijitos empezados'), ''],
+    ['📸', st.memories, st.memories === 1 ? 'recuerdo guardado' : 'recuerdos guardados', st.finds ? `${st.finds} en tu álbum de exploración` : ''],
+  ].filter((x) => x[1] > 0);
+  render(`${backBar('#/')}
+    <h1 class="page-title">Así floreció ${esc(label)}</h1>
+    <div class="tabs2" style="margin:10px 0 16px"><button data-m="ano" class="${mode === 'ano' ? 'on' : ''}">Este año</button><button data-m="mes" class="${mode === 'mes' ? 'on' : ''}">Este mes</button></div>
+    <div class="wrapped">
+      ${slides.map(([ic, n, t, sub], i) => `<div class="wr" style="--d:${i * 90}ms"><span>${ic}</span><b>${n}</b><p>${t}</p>${sub ? `<small>${sub}</small>` : ''}</div>`).join('') || '<div class="card-note">Todavía no hay mucho que contar en este periodo. ¡Sigue registrando hojas, fotos y cuidados!</div>'}
+      ${st.top ? `<div class="wr star" style="--d:${slides.length * 90}ms"><div class="wr-ph">${await plantImg(st.top.p)}</div><div><span>🏆</span><p><b>${esc(st.top.p.name)}</b> fue la que más creció${st.top.cm ? `: +${st.top.cm} cm` : ''}${st.top.leaves ? `${st.top.cm ? ' y' : ':'} ${plural(st.top.leaves, 'hoja nueva', 'hojas nuevas')}` : ''}.</p></div></div>` : ''}
+      ${st.growth !== null && st.growth > 0 ? `<div class="wr" style="--d:${(slides.length + 1) * 90}ms"><span>💚</span><b>+${st.growth} %</b><p>creció tu jardín</p></div>` : ''}
+    </div>
+    <button class="btn btn-dark btn-block" data-share style="margin-top:18px">${I.share} Compartir ${mode === 'ano' ? 'mi año' : 'mi mes'} en Brote</button>`);
+  $view.querySelectorAll('[data-m]').forEach((b) => b.onclick = () => { state.sumMode = b.dataset.m; viewSummary(); });
+  $view.querySelector('[data-share]').onclick = () => summaryStory(st, label, mode);
+}
+async function summaryStory(st, label, mode) {
+  toast('Preparando tu resumen…');
+  const W = 1080, H = 1920; const c = document.createElement('canvas'); c.width = W; c.height = H; const ctx = c.getContext('2d');
+  ctx.fillStyle = '#1A4D3B'; ctx.fillRect(0, 0, W, H);
+  // Collage con tus fotos reales
+  const pics = st.photos.slice(-4);
+  const cells = [[70, 110], [555, 110], [70, 545], [555, 545]];
+  for (let i = 0; i < 4; i++) {
+    const [x, y] = cells[i]; ctx.save(); ctx.beginPath(); ctx.roundRect(x, y, 455, 415, 36); ctx.clip();
+    ctx.fillStyle = '#2C6650'; ctx.fillRect(x, y, 455, 415);
+    if (pics[i]) { try { drawCover(ctx, await loadImg(await photoURL(pics[i].id, true)), x, y, 455, 415); } catch { /* */ } }
+    ctx.restore();
+  }
+  ctx.fillStyle = '#FFC857'; ctx.font = '800 76px Nunito, system-ui, sans-serif'; ctx.fillText(`Así floreció ${label}`.slice(0, 26), 70, 1080);
+  const lines = [
+    st.plants && `🪴 ${st.plants} ${st.plants === 1 ? 'mata hizo' : 'matas hicieron'} parte de mi hogar`,
+    st.leaves && `🍃 ${st.leaves} ${st.leaves === 1 ? 'hoja nueva' : 'hojas nuevas'}`,
+    st.flowers && `🌸 ${st.flowers} ${st.flowers === 1 ? 'floración' : 'floraciones'}`,
+    st.saved && `🩺 ${st.saved} ${st.saved === 1 ? 'mata recuperada' : 'matas recuperadas'}`,
+    (st.gifted || st.cuttings) && `🌱 ${st.gifted ? `${st.gifted} esquejes regalados` : `${st.cuttings} hijitos empezados`}`,
+    st.memories && `📸 ${st.memories} recuerdos guardados`,
+    st.top && `🏆 ${st.top.p.name} fue la que más creció`,
+  ].filter(Boolean).slice(0, 7);
+  ctx.fillStyle = '#FFFFFF'; ctx.font = '700 48px Nunito, system-ui, sans-serif';
+  lines.forEach((l, i) => ctx.fillText(l.slice(0, 40), 70, 1190 + i * 78));
+  ctx.font = '700 40px Nunito, system-ui, sans-serif'; ctx.fillStyle = '#B9E3C6'; ctx.fillText(`Mi ${mode === 'ano' ? 'año' : 'mes'} en Brote 🌱`, 70, 1840);
+  return finishStory(c, null, `Mi ${mode === 'ano' ? 'año' : 'mes'} en Brote`);
+}
+
+// ================= Clínica de plagas y problemas =================
+const PESTS = [
+  { k: 'cochinilla', name: 'Cochinilla', wiki: 'Mealybug', icon: '🐛', signs: 'Bolitas blancas como algodón en el envés, los tallos y las axilas de las hojas. Las hojas se ponen pegajosas.', cause: 'Aire seco, poca ventilación y matas nuevas que llegan con ella.', fix: ['Aparta la mata de las demás.', 'Retira las cochinillas con un copito con alcohol.', 'Rocía jabón potásico (o jabón neutro diluido) cada 5–7 días durante 3 semanas.', 'Revisa también la tierra y los bordes de la maceta.'], prevent: 'Revisa el envés de las hojas cada semana y aísla las matas nuevas unos días.' },
+  { k: 'arana', name: 'Araña roja', wiki: 'Tetranychus urticae', icon: '🕷️', signs: 'Puntitos amarillos o plateados en las hojas y telitas muy finas entre hojas y tallos.', cause: 'Ambiente caliente y seco.', fix: ['Lava la mata con agua tibia, sobre todo el envés.', 'Sube la humedad: agrúpala con otras o pon un plato con piedras y agua.', 'Aplica jabón potásico o aceite de neem cada 5 días por 3 semanas.'], prevent: 'Rocía las hojas en épocas secas y aléjala de calefactores o aire acondicionado.' },
+  { k: 'trips', name: 'Trips', wiki: 'Thrips', icon: '🦟', signs: 'Manchas plateadas con puntitos negros; hojas deformes. Insectos alargados y muy pequeños.', cause: 'Entran desde afuera o con flores y matas nuevas.', fix: ['Aísla la mata.', 'Duchas suaves para arrastrarlos.', 'Trampas adhesivas azules o amarillas cerca.', 'Neem o jabón potásico cada 5 días por 3–4 semanas.'], prevent: 'Revisa las flores que llegan a casa y mantén las hojas limpias.' },
+  { k: 'mosca', name: 'Mosca blanca', wiki: 'Whitefly', icon: '🪰', signs: 'Moscas blancas diminutas que vuelan al mover la mata; hojas amarillentas y pegajosas.', cause: 'Calor, poca ventilación y matas cercanas infestadas.', fix: ['Trampas adhesivas amarillas.', 'Aspira suavemente las moscas del envés.', 'Jabón potásico o neem cada 5–7 días.'], prevent: 'Ventila el espacio y revisa el envés de las hojas.' },
+  { k: 'hongos', name: 'Hongos y moho', wiki: 'Powdery mildew', icon: '🍄', signs: 'Polvillo blanco en las hojas, manchas marrones con borde amarillo o moho en la tierra.', cause: 'Exceso de humedad, agua en las hojas y poca ventilación.', fix: ['Corta las hojas afectadas con tijeras limpias.', 'Riega a la tierra, no a las hojas.', 'Ventila mejor y separa las matas.', 'Fungicida de cobre o bicarbonato diluido (1 cucharadita por litro).'], prevent: 'No mojes las hojas al regar y deja que la tierra se seque un poco.' },
+  { k: 'raiz', name: 'Pudrición de raíces', wiki: 'Root rot', icon: '🥀', signs: 'Hojas amarillas y blandas, tallo flojo en la base, tierra que huele mal aunque esté húmeda.', cause: 'Riego en exceso o maceta sin huecos de drenaje.', fix: ['Saca la mata de la maceta y revisa las raíces.', 'Corta las raíces negras y blandas.', 'Siémbrala en tierra nueva y aireada, en maceta con huecos.', 'Riega poco hasta que se recupere.'], prevent: 'Revisa la tierra antes de regar y usa macetas con drenaje.' },
+  { k: 'sol', name: 'Quemaduras de sol', wiki: 'Sunscald', icon: '☀️', signs: 'Manchas secas blancas, beige o marrones en las hojas que miran a la ventana.', cause: 'Sol directo fuerte, sobre todo detrás del vidrio o después de un cambio de lugar.', fix: ['Aléjala de la ventana o pon una cortina delgada.', 'Las manchas no se recuperan: corta las hojas muy dañadas.', 'Acostúmbrala poco a poco si quieres más luz.'], prevent: 'Cambia las matas de lugar de forma gradual.' },
+  { k: 'nutrientes', name: 'Falta de nutrientes', wiki: 'Chlorosis', icon: '🍂', signs: 'Hojas viejas amarillas de forma pareja, hojas nuevas pequeñas o pálidas, crecimiento lento.', cause: 'Mucho tiempo sin abono o tierra agotada.', fix: ['Abona con fertilizante para plantas de interior a la mitad de la dosis.', 'Si lleva más de 2 años en la misma tierra, trasplántala.', 'Riega bien antes de abonar para no quemar raíces.'], prevent: 'Abona en temporada de crecimiento según su guía.' },
+];
+async function viewClinic() {
+  render(`${backBar('#/')}
+    <h1 class="page-title">Clínica de plagas</h1><p class="page-sub">Compara con las fotos y entérate qué hacer. Si no estás segura, usa <a href="#/sos">SOS, mi mata</a> y Brote revisa una foto tuya.</p>
+    <div class="pests">${PESTS.map((x) => `<a class="pest" href="#/clinica/${x.k}"><div class="ph">${wikiSlot(x.wiki, 'De piso', hashCode(x.k))}</div><b>${x.icon} ${x.name}</b><small>${esc(x.signs.split('.')[0])}.</small></a>`).join('')}</div>`);
+  hydrateWiki();
+}
+async function viewPest(q, k) {
+  const x = PESTS.find((y) => y.k === k); if (!x) { location.hash = '#/clinica'; return; }
+  render(`${backBar('#/clinica')}
+    <div class="pest-hero">${wikiSlot(x.wiki, 'De piso', hashCode(x.k))}</div>
+    <h1 class="page-title" style="margin-top:14px">${x.icon} ${x.name}</h1>
+    <div class="info-block"><div class="irow"><b>Cómo se ve</b><p>${esc(x.signs)}</p></div><div class="irow"><b>Por qué aparece</b><p>${esc(x.cause)}</p></div></div>
+    <div class="section-title"><h2>Qué hacer</h2></div>
+    <ol class="steps">${x.fix.map((t, i) => `<li><b>${i + 1}</b><span>${esc(t)}</span></li>`).join('')}</ol>
+    <div class="card-note small" style="margin-top:12px"><b>Para que no vuelva:</b> ${esc(x.prevent)}</div>
+    <button class="btn btn-dark btn-block" data-have style="margin-top:16px">🩺 Lo tengo en una de mis matas</button>
+    <p class="hint center" style="margin-top:6px">Foto de referencia de Wikipedia. Cada caso puede verse distinto.</p>`);
+  hydrateWiki();
+  $view.querySelector('[data-have]').onclick = async () => {
+    const list = await plants(); if (!list.length) return toast('Primero agrega una mata');
+    sheet(`<h2>¿Cuál mata tiene ${x.name.toLowerCase()}?</h2><div class="pick-plants">${(await Promise.all(list.map(async (p) => `<button data-p="${p.id}"><span class="pp-img">${await plantImg(p)}</span>${esc(p.name)}</button>`))).join('')}</div>`, (el, close) => {
+      el.querySelectorAll('[data-p]').forEach((b) => b.onclick = async () => {
+        close();
+        const p = await db.get('plants', b.dataset.p);
+        p.todos = [...(p.todos || []), { id: uid(), kind: 'plagas', date: Date.now() + 5 * DAY, note: `Repetir tratamiento: ${x.name.toLowerCase()}`, done: null }];
+        await db.put('plants', p);
+        await db.put('events', { id: uid(), plantId: p.id, type: 'note', date: Date.now(), note: `Posible ${x.name.toLowerCase()}. Empezó tratamiento.` });
+        if (!p.recovery || p.recovery.done) await startRecovery(p.id, [x.k === 'cochinilla' || x.k === 'arana' || x.k === 'trips' || x.k === 'mosca' ? 'insectos' : x.k === 'nutrientes' ? 'amarillas' : 'manchas'], null);
+        const sameSpace = list.filter((o) => o.id !== p.id && (o.location || '').trim().toLowerCase() === (p.location || '').trim().toLowerCase() && p.location);
+        sheet(`<h2>Plan listo para ${esc(p.name)}</h2><p class="lead">Le creé un plan de recuperación de 14 días y un recordatorio para repetir el tratamiento en 5 días.</p>
+          ${sameSpace.length ? `<div class="banner">${I.alert}<span><b>Revisa también las matas de ${esc(p.location)}:</b> ${sameSpace.map((o) => esc(o.name)).join(', ')}. Las plagas pasan fácil de una a otra.</span></div><button class="btn btn-dark btn-block" data-rev style="margin-top:10px">Agregar revisión de hoy para ${sameSpace.length === 1 ? 'ella' : 'ellas'}</button>` : ''}
+          <button class="btn btn-soft btn-block" data-go style="margin-top:8px">Ver a ${esc(p.name)}</button>`, (el2, close2) => {
+          const rv = el2.querySelector('[data-rev]');
+          if (rv) rv.onclick = async () => { for (const o of sameSpace) { const op = await db.get('plants', o.id); op.todos = [...(op.todos || []), { id: uid(), kind: 'revision', date: Date.now(), note: `Buscar señales de ${x.name.toLowerCase()}`, done: null }]; await db.put('plants', op); } close2(); toast('Revisiones agregadas a la agenda'); updateBadge(); };
+          el2.querySelector('[data-go]').onclick = () => { close2(); location.hash = `#/mata/${p.id}`; };
+        });
+      });
+    });
+  };
+}
+
+// ================= ¿Me la llevo? (para cuando estás en el vivero) =================
+async function compat(sp) {
+  const pr = await getProfile(); const t = speciesTags(sp); const wd = sp.waterDays || 7;
+  const mine = await plants();
+  const spot = mine.find((p) => (sp.levels || []).includes(p.light));
+  const checks = []; let score = 50;
+  const add = (ok, txt, w) => { checks.push([ok, txt]); score += ok ? w : -w; };
+  add(!!spot, spot ? `Tienes un espacio con la luz que necesita (${esc(spot.location || spot.name)}).` : `Necesita ${(sp.levels || [2]).map((l) => LIGHT_LEVELS[l].toLowerCase()).join(' o ')}; revisa si tienes un rincón así.`, 12);
+  add(!!sp.easy || pr.exp === 'experta' || pr.exp === 'algo', sp.easy ? 'Es fácil de cuidar.' : pr.exp === 'principiante' ? 'Pide más experiencia de la que tienes por ahora.' : 'Cuentas con experiencia cuidando matas.', 10);
+  add(!(pr.time === 'poco' && wd < 6), wd >= 10 ? 'Pide poco tiempo: riego cada 10 días o más.' : pr.time === 'poco' ? 'Requiere más atención de la que normalmente dedicas.' : `Riego cada ${wd} días aproximadamente.`, 8);
+  if (hasPets(pr) || pr.kids) add(!sp.toxic, sp.toxic ? `Es tóxica: revisa que quede lejos de tus ${petWho(pr)}.` : `Es segura para tus ${petWho(pr)}.`, 14);
+  else add(true, sp.toxic ? 'Es tóxica para mascotas (tenlo en cuenta si llegan).' : 'Segura para mascotas.', 2);
+  add(t.small || sp.style !== 'De piso', t.small ? 'Ocupa poco espacio.' : 'Crece grande: necesita espacio en el piso.', 4);
+  return { score: Math.max(5, Math.min(98, score)), checks };
+}
+async function viewTakeHome() {
+  render(`${backBar('#/')}
+    <div class="sos-head">${mascot('happy', 'mascot')}<div><h1 class="page-title" style="margin:0">¿Me la llevo?</h1><p class="page-sub" style="margin:4px 0 0">Escanea la mata en el vivero y Brote te dice qué tan compatible es con tu casa.</p></div></div>
+    <button class="btn btn-dark btn-block" data-shot>${I.camera} Escanear la mata</button>
+    <div id="tk-res"></div>`);
+  $view.querySelector('[data-shot]').onclick = async () => {
+    const f = await pickPhoto(); if (!f) return;
+    const box = $view.querySelector('#tk-res');
+    const pid = await savePhoto(f);
+    box.innerHTML = `<div class="center" style="padding:24px"><div class="spinner"></div><p class="small muted">Identificando…</p></div>`;
+    let res = null; try { res = await identifyPhoto([await photoBase64(pid, 1024)]); } catch { res = null; }
+    const all = await allSpecies();
+    const hit = (res || []).map((r) => ({ r, sp: all.find((s) => (s.latin || '').toLowerCase() === r.latin.toLowerCase()) || all.find((s) => (s.latin || '').split(' ')[0].toLowerCase() === r.latin.split(' ')[0].toLowerCase()) })).find((x) => x.sp);
+    if (!res || !res.length) { box.innerHTML = '<div class="card-note" style="margin-top:14px">No pude reconocerla. Intenta con otra foto donde se vean bien las hojas.</div>'; return; }
+    if (!hit) { const top = res[0]; box.innerHTML = `<div class="card-note" style="margin-top:14px"><b>${esc(top.commonNames?.[0] || top.latin)}</b> <i>${esc(top.latin)}</i><p class="small" style="margin:6px 0 0">Aún no está en las guías de Brote, así que no puedo calcular su compatibilidad. Puedes buscarla en <a href="#/encuentra">Encuentra tu mata</a> para crear su guía.</p></div>`; return; }
+    const { sp, r } = hit; const c = await compat(sp);
+    const favs = new Set(await db.setting('favorites', []));
+    box.innerHTML = `<div class="tk-card"><div class="tk-top"><div class="thumb big"><img src="${await photoURL(pid)}" alt=""></div><div><small>¿${/^[aeiou]/i.test(sp.name) ? 'Un' : 'Una'} ${esc(sp.name.toLowerCase())} para tu hogar?</small><b>${c.score} %</b><span>compatibilidad estimada</span></div></div>
+      <ul class="tk-list">${c.checks.map(([ok, t]) => `<li class="${ok ? 'ok' : 'warn'}">${ok ? '✅' : '⚠️'} <span>${t}</span></li>`).join('')}</ul>
+      <p class="hint">Reconocida como <i>${esc(r.latin)}</i> (${Math.round(r.score * 100)} %). Es una estimación con lo que Brote sabe de tu casa.</p>
+      <div class="btn-row"><a class="btn btn-soft" href="#/guia/${sp.id}">Ver su guía</a><button class="btn btn-dark" data-wish>${favs.has(sp.id) ? '✓ En mis deseos' : '♡ Guardar en mis deseos'}</button></div>
+      <button class="btn btn-ghost btn-block" data-alt>Ver alternativas similares</button></div>`;
+    box.querySelector('[data-wish]').onclick = async (e) => { const f2 = new Set(await db.setting('favorites', [])); f2.add(sp.id); await db.set('favorites', [...f2]); e.currentTarget.textContent = '✓ En mis deseos'; cheer('Guardada en tu lista de deseos'); };
+    box.querySelector('[data-alt]').onclick = async () => {
+      const pr = await getProfile();
+      const alts = all.filter((x) => x.id !== sp.id && x.style === sp.style && (x.levels || []).some((l) => (sp.levels || []).includes(l)) && !((hasPets(pr) || pr.kids) && x.toxic)).sort((a, b) => (b.easy ? 1 : 0) - (a.easy ? 1 : 0)).slice(0, 6);
+      sheet(`<h2>Alternativas parecidas</h2><p class="lead">Misma forma y luz${hasPets(pr) || pr.kids ? ', seguras para tu hogar' : ''}.</p><div class="list">${(await Promise.all(alts.map(async (x) => `<a class="row" href="#/guia/${x.id}" style="text-decoration:none;color:inherit"><div class="thumb">${await speciesImg(x)}</div><div class="grow"><div class="title">${esc(x.name)}</div><div class="sub">${x.easy ? 'Fácil · ' : ''}${x.toxic ? 'Tóxica para mascotas' : 'Segura para mascotas'}</div></div></a>`))).join('')}</div>`, (el, close) => { el.querySelectorAll('a').forEach((a) => a.addEventListener('click', close)); hydrateWiki(el); });
+    };
+  };
+}
+
+// ================= Pasaporte botánico: mapa, colecciones, retos e insignias =================
+const NATIVES = [
+  ['Frailejón', 'Espeletia', 1], ['Palma de cera', 'Ceroxylon quindiuense'], ['Orquídea de mayo', 'Cattleya trianae'], ['Heliconia', 'Heliconia', 1],
+  ['Siete cueros', 'Tibouchina lepidota'], ['Guayacán amarillo', 'Handroanthus chrysanthus'], ['Ocobo', 'Tabebuia rosea'], ['Roble andino', 'Quercus humboldtii'],
+  ['Puya', 'Puya', 1], ['Pasiflora', 'Passiflora', 1], ['Anturio silvestre', 'Anthurium', 1], ['Guzmania', 'Guzmania', 1],
+  ['Masdevallia', 'Masdevallia', 1], ['Borrachero', 'Brugmansia', 1], ['Encenillo', 'Weinmannia', 1], ['Aliso', 'Alnus acuminata'],
+  ['Yarumo', 'Cecropia', 1], ['Ceiba', 'Ceiba pentandra'], ['Victoria regia', 'Victoria amazonica'], ['Chontaduro', 'Bactris gasipaes'],
+  ['Cacao', 'Theobroma cacao'], ['Colorado', 'Polylepis', 1], ['Gaque', 'Clusia', 1], ['Pino colombiano', 'Retrophyllum rospigliosii'],
+];
+const nativeHit = (latin, [, l, genus]) => { const a = (latin || '').toLowerCase(); return genus ? a.split(' ')[0] === l.toLowerCase() : a === l.toLowerCase(); };
+const FAMILY_ES = { Orchidaceae: 'orquídeas', Bromeliaceae: 'bromelias', Araceae: 'aráceas', Asteraceae: 'margaritas', Arecaceae: 'palmas', Heliconiaceae: 'heliconias', Melastomataceae: 'sietecueros', Fabaceae: 'leguminosas', Rosaceae: 'rosas', Cactaceae: 'cactus', Passifloraceae: 'pasifloras', Solanaceae: 'solanáceas', Lamiaceae: 'aromáticas', Polypodiaceae: 'helechos', Bignoniaceae: 'guayacanes', Ericaceae: 'ericáceas' };
+const badgeTier = (n) => n >= 10 ? ['🥇', 'Experta en'] : n >= 5 ? ['🥈', 'Exploradora de'] : n >= 2 ? ['🥉', 'Aprendiz de'] : ['🌱', 'Descubridora de'];
+
+async function geocodePlace(place) {
+  if (!place) return null;
+  try { const r = await searchCity(place.split(',').slice(-2).join(',').trim() || place); if (r[0]) return { lat: r[0].lat, lon: r[0].lon, city: r[0].name, admin: r[0].admin, country: r[0].country }; } catch { /* */ }
+  try { const r = await searchCity(place.split(',')[0]); if (r[0]) return { lat: r[0].lat, lon: r[0].lon, city: r[0].name, admin: r[0].admin, country: r[0].country }; } catch { /* */ }
+  return null;
+}
+function loadLeaflet() {
+  if (window.L) return Promise.resolve(window.L);
+  return new Promise((ok, bad) => {
+    const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css'; document.head.appendChild(css);
+    const js = document.createElement('script'); js.src = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js'; js.onload = () => ok(window.L); js.onerror = bad; document.head.appendChild(js);
+  });
+}
+async function passportTabs(list) {
+  const tab = state.albumTab || 'fotos';
+  const fams = {}; for (const s of list) if (s.family) (fams[s.family] ||= new Set()).add(s.latin || s.commonName);
+  const natDone = NATIVES.filter((n) => list.some((s) => nativeHit(s.latin, n)));
+  const groups = {}; for (const s of list) { const k = s.geo ? [s.geo.admin || s.geo.city, s.geo.country].filter(Boolean).join(', ') : (s.place || 'Sin lugar'); (groups[k] ||= []).push(s); }
+  let body = '';
+  if (tab === 'mapa') body = `<div id="amap" class="amap"></div><p class="hint">El mapa muestra el pueblo o la zona que escribiste, nunca tu ubicación exacta. Así se protegen las especies sensibles.</p>`;
+  if (tab === 'colecciones') body = `${Object.entries(groups).map(([k, ss]) => `<div class="coll"><b>📍 ${esc(k)}</b><small>${plural(new Set(ss.map((x) => x.latin || x.commonName)).size, 'especie', 'especies')}</small><div class="coll-row">${ss.slice(0, 6).map((x) => `<a href="#/hallazgo/${x.id}" data-ph="${x.photoId}"></a>`).join('')}</div></div>`).join('')}
+    ${Object.keys(fams).length ? `<div class="section-title"><h2 style="font-size:20px">Por familia</h2></div><div class="tagchips">${Object.entries(fams).map(([f, set]) => `<span class="fam-chip">${esc(FAMILY_ES[f] ? `${cap(FAMILY_ES[f])} (${f})` : f)} · ${set.size}</span>`).join('')}</div>` : ''}`;
+  if (tab === 'retos') body = `<div class="challenge"><div class="ch-head"><b>🇨🇴 Descubre 20 especies nativas de Colombia</b><span>${Math.min(natDone.length, 20)} de 20</span></div><div class="emo-bar"><i style="width:${Math.min(100, natDone.length * 5)}%"></i></div>
+      <div class="natives">${NATIVES.map((n) => `<span class="${natDone.includes(n) ? 'got' : ''}">${natDone.includes(n) ? '✓' : '○'} ${n[0]}</span>`).join('')}</div>
+      <p class="hint">Observa sin arrancar ni llevarte nada, y no publiques la ubicación exacta de especies amenazadas.</p></div>
+    <div class="section-title"><h2 style="font-size:20px">Insignias por familia</h2></div>
+    ${Object.keys(fams).length ? `<div class="ach-grid">${Object.entries(fams).map(([f, set]) => { const [ic, tier] = badgeTier(set.size); return `<div class="ach got"><span>${ic}</span><b>${tier} ${esc(FAMILY_ES[f] || f)}</b><small>${plural(set.size, 'especie', 'especies')} de la familia ${esc(f)}</small></div>`; }).join('')}</div>` : '<p class="small muted">Cuando Brote identifique tus hallazgos, ganarás insignias por cada familia botánica.</p>'}`;
+  return { tab, html: `<div class="tabs2 atabs">${[['fotos', 'Fotos'], ['mapa', 'Mapa'], ['colecciones', 'Colecciones'], ['retos', 'Retos']].map(([k, l]) => `<button data-at="${k}" class="${k === tab ? 'on' : ''}">${l}</button>`).join('')}</div>${body}`, stats: { families: Object.keys(fams).length, natives: natDone.length } };
+}
+async function drawAlbumMap(list) {
+  const el = document.getElementById('amap'); if (!el) return;
+  try {
+    const L = await loadLeaflet();
+    for (const s of list) if (!s.geo && s.place && !s.geoTried) { s.geo = await geocodePlace(s.place); s.geoTried = true; await db.put('sightings', s); }
+    const pts = list.filter((s) => s.geo);
+    const map = L.map(el, { scrollWheelZoom: false }).setView(pts[0] ? [pts[0].geo.lat, pts[0].geo.lon] : [4.6, -74.1], pts.length ? 6 : 5);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 13, attribution: '© OpenStreetMap' }).addTo(map);
+    const group = [];
+    for (const s of pts) {
+      const jitter = () => (Math.random() - 0.5) * 0.02;
+      const m = L.circleMarker([s.geo.lat + jitter(), s.geo.lon + jitter()], { radius: 9, color: '#1A4D3B', fillColor: '#FFC857', fillOpacity: 1, weight: 3 }).addTo(map);
+      m.bindPopup(`<b>${esc(s.commonName || s.latin || 'Hallazgo')}</b><br>${esc(s.place || '')}<br><a href="#/hallazgo/${s.id}">Ver</a>`);
+      group.push([s.geo.lat, s.geo.lon]);
+    }
+    if (group.length > 1) map.fitBounds(group, { padding: [30, 30], maxZoom: 9 });
+    if (!pts.length) el.insertAdjacentHTML('afterend', '<p class="small muted">Escribe el lugar de tus hallazgos para verlos en el mapa.</p>');
+  } catch { el.innerHTML = '<p class="small muted" style="padding:20px">No se pudo cargar el mapa. Revisa tu conexión.</p>'; }
+}
+async function albumPoster(list) {
+  toast('Preparando tu álbum…');
+  const W = 1080, H = 1350; const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d');
+  g.fillStyle = '#F3EEDC'; g.fillRect(0, 0, W, H);
+  g.fillStyle = '#1A4D3B'; g.font = '800 64px Nunito, system-ui, sans-serif'; g.fillText('Mi pasaporte botánico', 60, 110);
+  const sp = new Set(list.map((x) => x.latin || x.commonName)).size;
+  g.font = '600 36px Nunito, system-ui, sans-serif'; g.fillStyle = '#3F6B5A'; g.fillText(`${sp} especies · ${list.length} hallazgos`, 60, 165);
+  const items = list.slice(0, 12); const cols = 4, cw = 225, ch = 250, gap = 20, x0 = 60, y0 = 210;
+  for (let i = 0; i < items.length; i++) {
+    const x = x0 + (i % cols) * (cw + gap), y = y0 + Math.floor(i / cols) * (ch + 90);
+    g.fillStyle = '#fff'; g.beginPath(); g.roundRect(x - 8, y - 8, cw + 16, ch + 78, 18); g.fill();
+    g.save(); g.beginPath(); g.roundRect(x, y, cw, ch, 12); g.clip();
+    try { drawCover(g, await loadImg(await photoURL(items[i].photoId)), x, y, cw, ch); } catch { /* */ }
+    g.restore();
+    g.fillStyle = '#1A4D3B'; g.font = '700 24px Nunito, system-ui, sans-serif'; g.fillText((items[i].commonName || items[i].latin || '').slice(0, 17), x, y + ch + 34);
+    g.font = '500 19px Nunito, system-ui, sans-serif'; g.fillStyle = '#5E8574'; g.fillText((items[i].place || '').slice(0, 22), x, y + ch + 60);
+  }
+  g.font = '700 30px Nunito, system-ui, sans-serif'; g.fillStyle = '#1A4D3B'; g.fillText('Álbum de exploración · Brote 🌱', 60, H - 50);
+  return finishStory(c, null, 'Mi pasaporte botánico');
+}
+
+// ---------------- Luz: un solo mensaje para rincones oscuros ----------------
+const DARK_MSG = 'Ninguna mata vive en oscuridad total. Este rincón necesita un poco de ayuda para ser un buen hogar: puedes mejorar su luz o buscar otro lugar de tu casa.';
+function lightHelpSheet() {
+  sheet(`<h2>💡 Cómo darle más luz a un rincón</h2>
+    <ul class="tips">
+      <li><b>Bombillo LED blanco frío</b> (6.500 K) a 30–50 cm de la mata, 8 a 12 horas al día. Gasta muy poco.</li>
+      <li><b>Lámpara de cultivo</b> (luz rosada o blanca de espectro completo) si quieres que crezca y florezca.</li>
+      <li><b>Un temporizador</b> barato prende y apaga la luz solo, así no se te olvida.</li>
+      <li><b>Paredes claras y un espejo</b> cerca de la ventana reflejan más luz hacia adentro.</li>
+      <li><b>Turnos de ventana:</b> llévala unos días a un lugar luminoso y regrésala; rota las matas.</li>
+      <li><b>Limpia las hojas</b> con un paño húmedo: el polvo les quita luz.</li>
+    </ul>`);
+}
+function lightMismatch(p, sp) {
+  if (!sp || !sp.levels || p.light === undefined || p.light === null || sp.levels.includes(p.light)) return '';
+  const need = Math.min(...sp.levels);
+  if (p.light > Math.max(...sp.levels)) return `<div class="banner">${I.alert}<span><b>Puede ser demasiada luz.</b> ${esc(sp.name)} prefiere ${LIGHT_LEVELS[Math.max(...sp.levels)].toLowerCase()}. Si ves hojas quemadas o pálidas, aléjala un poco de la ventana.</span></div>`;
+  return `<div class="banner light-warn">${I.alert}<span><b>${p.light === 0 ? 'Este rincón necesita un poco de ayuda.' : 'Le falta luz.'}</b> ${esc(sp.name)} necesita al menos ${LIGHT_LEVELS[need].toLowerCase()}. ${p.light === 0 ? DARK_MSG.split('. ').slice(1).join('. ') : 'Puede crecer lento o perder color.'}
+    <span class="bl-acts"><a href="#/luz">Buscar otro rincón</a> · <button class="link-btn" data-lighthelp>Opciones de iluminación</button></span></span></div>`;
+}
+document.addEventListener('click', (e) => { if (e.target.closest('[data-lighthelp]')) { e.preventDefault(); lightHelpSheet(); } });
 
 // ---------------- Ciudad y clima ----------------
 function citySheet(done) {
@@ -2594,7 +3287,7 @@ window.addEventListener('hashchange', router);
     const bar = document.createElement('div'); bar.className = 'demo-bar';
     bar.innerHTML = `<span>👀 Cuenta de ejemplo</span><a href="./" target="_top">Salir</a>`;
     document.body.prepend(bar);
-    if ((await db.setting('demoSeeded')) !== 2) {
+    if ((await db.setting('demoSeeded')) !== 3) {
       await wipeAll();
       $view.innerHTML = `<div class="demo-load">${mascot('happy', 'mascot big')}<h2>Preparando la cuenta de ejemplo</h2><p id="dl-t">Buscando fotos de las matas…</p><div class="dl-bar"><span id="dl-p"></span></div></div>`;
       await seedShowcase({ db, uid, savePhoto, onProgress: (f, t) => { const a = document.getElementById('dl-p'); if (a) a.style.width = Math.round(f * 100) + '%'; const b = document.getElementById('dl-t'); if (b) b.textContent = t; } });

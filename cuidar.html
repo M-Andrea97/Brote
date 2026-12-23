@@ -22,6 +22,14 @@ h2 { font-family: Georgia, serif; font-weight: 600; font-size: 21px; margin: 26p
 .chk { width: 46px; height: 46px; border-radius: 50%; border: 2.5px solid var(--green); background: #fff; font-size: 22px; color: #fff; cursor: pointer; flex: none; }
 .chk.on { background: var(--green); }
 .msg { text-align: center; padding: 40px 10px; }
+.pc { background: #fff; border-radius: 22px; padding: 16px; margin-top: 18px; box-shadow: 0 1px 0 #E3EAE1; }
+.pc-top { display: flex; gap: 12px; align-items: center; }
+.pc-top img, .ph0 { width: 64px; height: 64px; border-radius: 16px; object-fit: cover; background: var(--mint); display: grid; place-items: center; font-size: 30px; flex: none; }
+.pc h2 { margin: 0; }
+.pc ul { list-style: none; padding: 0; margin: 12px 0 6px; display: grid; gap: 6px; font-size: 15px; line-height: 1.4; }
+.pc .item { box-shadow: none; background: #F3F7F1; margin: 8px 0 0; }
+.none { color: #4F6E61; font-size: 14px; margin: 8px 0 0; }
+.ph-btn { width: 46px; height: 46px; border-radius: 50%; border: 2px solid #CFE0CF; display: grid; place-items: center; font-size: 20px; cursor: pointer; flex: none; }
 .foot { text-align: center; font-size: 13px; color: #4F6E61; margin-top: 30px; }
 .foot a { color: var(--green); font-weight: 700; }
 </style>
@@ -34,22 +42,28 @@ h2 { font-family: Georgia, serif; font-weight: 600; font-size: 21px; margin: 26p
   const app = document.getElementById('app');
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const fmt = (t, o) => new Date(t).toLocaleDateString('es-CO', o);
+  const isDone = (v) => !!v;
   let plan = null;
+  const shrink = (file) => new Promise((ok) => { const img = new Image(); img.onload = () => { const s = Math.min(1, 520 / Math.max(img.width, img.height)); const c = document.createElement('canvas'); c.width = img.width * s; c.height = img.height * s; c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); ok(c.toDataURL('image/jpeg', 0.7).split(',')[1]); }; img.src = URL.createObjectURL(file); });
+  const send = async (key, done, photo, note) => {
+    const r = await (await fetch('/api/trip', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'mark', id, key, done, photo, note }) })).json();
+    if (r.done) { plan.done = r.done; draw(); }
+  };
   const draw = () => {
-    const byDay = {};
-    for (const it of plan.items) (byDay[new Date(it.date).toDateString()] ||= []).push(it);
-    const days = Object.keys(byDay).sort((a, b) => new Date(a) - new Date(b));
-    const total = plan.items.length, done = plan.items.filter((it) => plan.done[it.key]).length;
-    app.innerHTML = `<div class="head"><img src="icons/icon-180.png" alt=""><div><h1>${esc(plan.note || 'Gracias por cuidar mis matas 💚')}</h1><p>Del ${fmt(plan.from, { day: 'numeric', month: 'long' })} al ${fmt(plan.to, { day: 'numeric', month: 'long' })} · ${done} de ${total} hechos</p></div></div>
-      ${days.length ? days.map((d) => `<h2>${fmt(d, { weekday: 'long', day: 'numeric', month: 'long' }).replace(/^./, (c) => c.toUpperCase())}</h2>${byDay[d].map((it) => `<div class="item"><div class="t"><b>💧 ${esc(it.plant)}</b><small>${esc(it.place ? it.place + ' · ' : '')}Revisa la tierra y riega si está seca.${it.tip ? ' ' + esc(it.tip) + '.' : ''}</small></div><button class="chk ${plan.done[it.key] ? 'on' : ''}" data-k="${esc(it.key)}" aria-label="Marcar ${esc(it.plant)} como regada">✓</button></div>`).join('')}`).join('') : '<p class="msg">No hay riegos programados en estas fechas. ¡Las matas estarán bien! 🌿</p>'}
+    const owner = plan.owner || 'quien te dejó este plan';
+    const total = plan.items.length, done = plan.items.filter((it) => isDone(plan.done[it.key])).length;
+    const cards = (plan.plants && plan.plants.length ? plan.plants : [...new Map(plan.items.map((it) => [it.pid, { pid: it.pid, name: it.plant, place: it.place, tip: it.tip }])).values()]);
+    app.innerHTML = `<div class="head"><img src="icons/icon-180.png" alt=""><div><h1>${esc(plan.note || 'Gracias por cuidar mis matas 💚')}</h1><p>Del ${fmt(plan.from, { day: 'numeric', month: 'long' })} al ${fmt(plan.to, { day: 'numeric', month: 'long' })}${total ? ` · ${done} de ${total} revisiones hechas` : ''}</p></div></div>
+      ${cards.map((c) => { const its = plan.items.filter((it) => it.pid === c.pid).sort((a, b) => a.date - b.date); return `<section class="pc">
+        <div class="pc-top">${c.img ? `<img src="data:image/jpeg;base64,${c.img}" alt="">` : '<div class="ph0">🪴</div>'}<div><h2>Hola, soy ${esc(c.name)} 🌿</h2></div></div>
+        <ul>${c.place ? `<li>📍 Mi lugar: ${esc(c.place)}.</li>` : ''}<li>💧 Antes de regarme, revisa cómo está mi tierra: mete un dedo 2–3 cm.${c.tip ? ` ${esc(c.tip)}.` : ''}</li><li>☀️ ${esc(c.sun || 'Déjame en mi lugar habitual.')}</li><li>📸 Si notas algo extraño, envíale una foto a ${esc(owner)}.</li></ul>
+        ${its.length ? its.map((it) => { const d = plan.done[it.key]; return `<div class="item"><div class="t"><b>${fmt(it.date, { weekday: 'long', day: 'numeric' }).replace(/^./, (x) => x.toUpperCase())}</b><small>${d ? '✓ Revisada' + (d.photo ? ' · foto enviada' : '') : 'Revisar la tierra y regar si está seca'}</small></div>
+          <label class="ph-btn" aria-label="Enviar foto de ${esc(c.name)}">📷<input type="file" accept="image/*" capture="environment" data-ph="${esc(it.key)}" hidden></label>
+          <button class="chk ${d ? 'on' : ''}" data-k="${esc(it.key)}" aria-label="Ya revisé a ${esc(c.name)}">✓</button></div>`; }).join('') : '<p class="none">No necesita riego en estas fechas. Solo mírala de vez en cuando. 💚</p>'}
+      </section>`; }).join('')}
       <p class="foot">Hecho con <a href="./">Brote</a>, la app gratis para cuidar matas.</p>`;
-    app.querySelectorAll('[data-k]').forEach((b) => b.onclick = async () => {
-      const on = !b.classList.contains('on'); b.classList.toggle('on', on);
-      try {
-        const r = await (await fetch('/api/trip', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'mark', id, key: b.dataset.k, done: on }) })).json();
-        if (r.done) { plan.done = r.done; draw(); }
-      } catch { b.classList.toggle('on', !on); }
-    });
+    app.querySelectorAll('[data-k]').forEach((b) => b.onclick = async () => { const on = !b.classList.contains('on'); b.classList.toggle('on', on); try { await send(b.dataset.k, on); } catch { b.classList.toggle('on', !on); } });
+    app.querySelectorAll('[data-ph]').forEach((inp) => inp.onchange = async () => { const f = inp.files[0]; if (!f) return; try { await send(inp.dataset.ph, true, await shrink(f), ''); } catch { /* */ } });
   };
   fetch('/api/trip?id=' + encodeURIComponent(id)).then((r) => r.json()).then((d) => {
     if (!d.items) { app.innerHTML = `<p class="msg">${esc(d.error || 'No encontré este plan.')}</p>`; return; }
