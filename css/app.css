@@ -560,3 +560,39 @@ select.input { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://ww
 .sheet img, .sheet canvas, .vid-wrap canvas { max-height: 56dvh; width: auto !important; max-width: 100%; margin: 0 auto; display: block; object-fit: contain; }
 /* Comparar: la foto deja hacer scroll hacia arriba/abajo; solo el gesto de lado mueve la línea */
 .compare { touch-action: pan-y; max-height: 62dvh; aspect-ratio: auto; height: min(62dvh, calc((100vw - 32px) * 4 / 3)); }
+
+/* Álbum: más aire */
+.album-head { margin: 8px 0 18px; }
+.album-head .page-sub { line-height: 1.5; max-width: 34em; }
+.album-head + .gstats { margin-bottom: 4px; }
+.album-head + .gstats div { padding: 14px 8px; }
+.album-head + .gstats b { font-size: 24px; }
+.album-head + .gstats span { font-size: 12.5px; margin-top: 4px; }
+.album-grid { gap: 16px; margin: 22px 0 8px; }
+.acard { padding: 10px 10px 14px; border-radius: 18px; }
+.acard img { border-radius: 12px; }
+.acard div { padding: 8px 4px 0; }
+.acard b { font-size: 15px; margin: 0 0 4px; }
+.acard small { line-height: 1.35; }
+.album-empty { padding: 28px 12px; }
+.album-empty p { margin: 14px auto 0; max-width: 30em; }
+.album-share { padding: 18px; margin-top: 6px; }
+.album-share p { line-height: 1.5; }
+.sight-photo { margin-top: 6px; }
+.sight-info { padding: 4px 2px 0; }
+.sight-info h1 { margin: 18px 0 6px !important; }
+.sight-info .meta { margin: 0 0 4px; line-height: 1.5; }
+.sight-note { margin: 16px 0 0; padding: 14px 16px; background: #F3EEDC; border-radius: 16px; line-height: 1.5; font-style: italic; }
+.sight-fact { margin-top: 16px; padding: 16px 18px !important; line-height: 1.5; }
+.sight-fact b { display: block; margin-bottom: 6px; }
+.sight-fact .link-btn { margin-top: 8px; display: inline-block; }
+.sight-actions { margin-top: 22px; gap: 10px; }
+.sheet .sight-prev { margin: 6px 0 16px; border-radius: 18px; }
+.sheet .opt { padding: 12px 14px; margin-bottom: 10px; }
+.sheet .opt i { margin-top: 2px; }
+.album-head { margin: 10px 0 24px !important; }
+.album-head .page-sub { margin-top: 10px !important; }
+.sheet .sight-prev { clear: both; margin-top: 14px; }
+.sheet #sres + .field { margin-top: 18px !important; }
+.acard div { padding: 10px 6px 2px; }
+.album-grid + .section-title { margin-top: 28px; }

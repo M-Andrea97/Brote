@@ -2219,7 +2219,7 @@ async function viewAlbum() {
     <button class="btn btn-dark btn-block" data-new style="margin-top:14px">${I.camera} Nuevo hallazgo</button>
     ${list.length ? `<div class="album-grid">${(await Promise.all(list.map(async (s) => `<a class="acard" href="#/hallazgo/${s.id}"><img src="${await photoURL(s.photoId)}" alt=""><div><b>${esc(s.commonName || s.latin || 'Sin identificar')}</b><small>${esc(s.place || '')}${s.place ? ' · ' : ''}${fmtDate(s.date, { day: 'numeric', month: 'short', year: 'numeric' })}</small></div></a>`))).join('')}</div>
       <div class="section-title"><h2 style="font-size:22px">Compártelo</h2></div>
-      <div class="card-note small"><p style="margin:0 0 10px">Crea un enlace de tu álbum para mostrárselo a tus amigos o a tu grupo de caminatas. Solo lo ve quien tenga el enlace.</p>
+      <div class="card-note small album-share"><p style="margin:0 0 14px">Crea un enlace de tu álbum para mostrárselo a tus amigos o a tu grupo de caminatas. Solo lo ve quien tenga el enlace.</p>
         <button class="btn btn-soft btn-block" data-pub>${I.link} ${share ? 'Actualizar y compartir mi álbum' : 'Crear enlace de mi álbum'}</button>
         ${share ? `<p class="hint" style="margin:8px 0 0">Tu álbum: <b>brote-jardin.pages.dev/album.html#${esc(share.id)}</b> · <button class="link-btn" data-unpub>Dejar de compartir</button></p>` : ''}</div>`
       : `<div class="empty album-empty">${mascot('happy', 'mascot big')}<p><b>Tu primer hallazgo te espera.</b><br>La próxima vez que salgas a caminar y veas una mata curiosa, tómale una foto. Brote la identifica y la guarda aquí con el lugar y la fecha.</p></div>`}`);
@@ -2237,7 +2237,7 @@ async function newSighting() {
   let opts = null, chosen = 0;
   const draw = (el) => {
     el.querySelector('#sres').innerHTML = opts === null ? `<div class="center" style="padding:14px"><div class="spinner"></div><p class="small muted">Identificando…</p></div>`
-      : opts.length ? `<p class="label" style="margin:4px 0 8px">¿Cuál es?</p>${opts.map((o, i) => `<button class="opt ${i === chosen ? 'on' : ''}" data-o="${i}"><b>${esc(o.commonName)}</b><i>${esc(o.latin)}</i><em>${o.score}%</em></button>`).join('')}<button class="opt ${chosen === -1 ? 'on' : ''}" data-o="-1"><b>No sé cuál es</b><i>Guárdala sin nombre y escríbelo después</i></button>`
+      : opts.length ? `<p class="label" style="margin:4px 0 10px">¿Cuál es?</p>${opts.map((o, i) => `<button class="opt ${i === chosen ? 'on' : ''}" data-o="${i}"><b>${esc(o.commonName)}</b><i>${esc(o.latin)}</i><em>${o.score}%</em></button>`).join('')}<button class="opt ${chosen === -1 ? 'on' : ''}" data-o="-1"><b>No sé cuál es</b><i>Guárdala sin nombre y escríbelo después</i></button>`
       : '<p class="small muted">No pude reconocerla. Puedes escribir su nombre abajo.</p>';
     el.querySelectorAll('[data-o]').forEach((b) => b.onclick = () => { chosen = Number(b.dataset.o); draw(el); });
   };
@@ -2274,18 +2274,20 @@ async function viewSighting(q, id) {
   const inCatalog = s.latin ? (await allSpecies()).find((x) => (x.latin || '').toLowerCase() === s.latin.toLowerCase()) : null;
   render(`${backBar('#/album')}
     <div class="sight-photo"><img src="${await photoURL(s.photoId, true)}" alt=""></div>
-    <h1 class="page-title" style="margin:14px 0 2px">${esc(s.commonName || s.latin || 'Sin identificar')}</h1>
-    ${s.latin ? `<p class="latin" style="margin:0 0 6px"><i>${esc(s.latin)}</i>${s.score ? ` · ${s.score}% de coincidencia` : ''}</p>` : ''}
-    <p class="page-sub" style="margin:0">📍 ${esc(s.place || 'Lugar sin anotar')} · ${fmtDate(s.date, { day: 'numeric', month: 'long', year: 'numeric' })}${same.length > 1 ? ` · la has encontrado ${same.length} veces` : ''}</p>
-    ${s.note ? `<p style="margin:12px 0 0">“${esc(s.note)}”</p>` : ''}
+    <div class="sight-info">
+    <h1 class="page-title">${esc(s.commonName || s.latin || 'Sin identificar')}</h1>
+    ${s.latin ? `<p class="meta"><i>${esc(s.latin)}</i>${s.score ? ` · ${s.score}% de coincidencia` : ''}</p>` : ''}
+    <p class="page-sub meta">📍 ${esc(s.place || 'Lugar sin anotar')}<br>${cap(fmtDate(s.date, { day: 'numeric', month: 'long', year: 'numeric' }))}${same.length > 1 ? ` · la has encontrado ${same.length} veces` : ''}</p>
+    ${s.note ? `<p class="sight-note">“${esc(s.note)}”</p>` : ''}
     <div id="wiki"></div>
-    <div class="stack" style="margin-top:16px">
+    </div>
+    <div class="stack sight-actions">
       <button class="btn btn-dark btn-block" data-share>${I.share} Compartir este hallazgo</button>
       ${inCatalog ? `<a class="btn btn-soft btn-block" href="#/guia/${inCatalog.id}">¿La puedo tener en casa? Ver su guía</a>` : ''}
       <button class="btn btn-soft btn-block" data-edit>Editar nombre, lugar o nota</button>
       <button class="btn btn-ghost btn-block" data-del style="color:var(--danger,#B3261E)">Borrar del álbum</button>
     </div>`);
-  if (s.latin) wikiInfo(s.latin).then((w) => { const box = $view.querySelector('#wiki'); if (w && box) box.innerHTML = `<div class="card-note small" style="margin-top:14px"><b>Dato curioso</b><p style="margin:6px 0 0">${esc(w.extract)}</p>${w.url ? `<a class="link-btn" href="${esc(w.url)}" target="_blank" rel="noopener">Leer más en Wikipedia</a>` : ''}</div>`; });
+  if (s.latin) wikiInfo(s.latin).then((w) => { const box = $view.querySelector('#wiki'); if (w && box) box.innerHTML = `<div class="card-note small sight-fact"><b>🌿 Dato curioso</b><p style="margin:0">${esc(w.extract)}</p>${w.url ? `<a class="link-btn" href="${esc(w.url)}" target="_blank" rel="noopener">Leer más en Wikipedia</a>` : ''}</div>`; });
   $view.querySelector('[data-share]').onclick = () => sightingCard(s);
   $view.querySelector('[data-del]').onclick = async () => { if (!(await confirmSheet('¿Borrar este hallazgo?', 'Se quita de tu álbum. No se puede deshacer.', 'Borrar', true))) return; await db.del('sightings', id); location.hash = '#/album'; };
   $view.querySelector('[data-edit]').onclick = () => sheet(`<h2>Editar hallazgo</h2>
