@@ -26,8 +26,10 @@ export async function seedShowcase({ db, uid, savePhoto, onProgress = () => {} }
   const now = Date.now();
   const day = (n) => now - n * DAY;
   const photosFor = async (latin, n) => {
-    let urls = await commonsPhotos(latin, n);
-    if (!urls.length) urls = await wikiThumb(latin);
+    // La foto principal (la más reciente) es la de Wikipedia, que suele mostrar la mata completa.
+    const main = await wikiThumb(latin);
+    const extra = n > 1 || !main.length ? await commonsPhotos(`${latin} plant leaves`, main.length ? n - 1 : n) : [];
+    const urls = [...extra.filter((u) => !main.includes(u)), ...main];
     const ids = [];
     for (const u of urls) { const b = await fetchBlob(u); if (b) ids.push(await savePhoto(b)); }
     return ids;
@@ -112,5 +114,5 @@ export async function seedShowcase({ db, uid, savePhoto, onProgress = () => {} }
   await db.set('favorites', ['ficus-lyrata', 'anthurium-andraeanum', 'chamaedorea-elegans']);
   await db.set('achSeen', ['first', 'month', 'five', 'flower', 'hunter', 'year']);
   await db.set('lastOpen', now);
-  await db.set('demoSeeded', 1);
+  await db.set('demoSeeded', 2);
 }

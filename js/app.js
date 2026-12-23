@@ -2594,7 +2594,8 @@ window.addEventListener('hashchange', router);
     const bar = document.createElement('div'); bar.className = 'demo-bar';
     bar.innerHTML = `<span>👀 Cuenta de ejemplo</span><a href="./" target="_top">Salir</a>`;
     document.body.prepend(bar);
-    if (!(await db.setting('demoSeeded'))) {
+    if ((await db.setting('demoSeeded')) !== 2) {
+      await wipeAll();
       $view.innerHTML = `<div class="demo-load">${mascot('happy', 'mascot big')}<h2>Preparando la cuenta de ejemplo</h2><p id="dl-t">Buscando fotos de las matas…</p><div class="dl-bar"><span id="dl-p"></span></div></div>`;
       await seedShowcase({ db, uid, savePhoto, onProgress: (f, t) => { const a = document.getElementById('dl-p'); if (a) a.style.width = Math.round(f * 100) + '%'; const b = document.getElementById('dl-t'); if (b) b.textContent = t; } });
     }
