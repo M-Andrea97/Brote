@@ -1,11 +1,11 @@
 // Almacenamiento local en el celular (IndexedDB). Nada sale del dispositivo salvo las fotos
 // que tú mandas a analizar con tu propia clave de Gemini.
 const DB_NAME = 'brote';
-const DB_VERSION = 2;
-const STORES = ['plants', 'species', 'events', 'photos', 'settings', 'tombstones'];
+const DB_VERSION = 3;
+const STORES = ['plants', 'species', 'events', 'photos', 'settings', 'tombstones', 'sightings'];
 // Lo que viaja a la nube. De los ajustes solo algunos.
-export const SYNC_STORES = ['plants', 'species', 'events', 'settings', 'photos'];
-export const SYNC_SETTINGS = ['favorites', 'profile', 'city', 'reminders', 'achSeen', 'trip'];
+export const SYNC_STORES = ['plants', 'species', 'events', 'settings', 'photos', 'sightings'];
+export const SYNC_SETTINGS = ['favorites', 'profile', 'city', 'reminders', 'achSeen', 'trip', 'albumShare'];
 const listeners = new Set();
 export function onLocalChange(fn) { listeners.add(fn); }
 const changed = () => listeners.forEach((fn) => { try { fn(); } catch (e) { /* */ } });
@@ -27,6 +27,7 @@ function open() {
       if (!db.objectStoreNames.contains('photos')) db.createObjectStore('photos', { keyPath: 'id' });
       if (!db.objectStoreNames.contains('settings')) db.createObjectStore('settings', { keyPath: 'key' });
       if (!db.objectStoreNames.contains('tombstones')) db.createObjectStore('tombstones', { keyPath: 'key' });
+      if (!db.objectStoreNames.contains('sightings')) db.createObjectStore('sightings', { keyPath: 'id' });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -163,7 +164,7 @@ export function base64ToBlob(b64, type = 'image/jpeg') {
 // ---------- Copia de seguridad ----------
 export async function exportAll() {
   const out = { app: 'brote', version: 1, date: new Date().toISOString() };
-  for (const s of ['plants', 'species', 'events', 'settings']) out[s] = await db.all(s);
+  for (const s of ['plants', 'species', 'events', 'settings', 'sightings']) out[s] = await db.all(s);
   out.settings = out.settings.filter((r) => r.key !== 'apiKey'); // la clave no viaja en la copia
   const photos = await db.all('photos');
   out.photos = [];
@@ -176,7 +177,7 @@ export async function exportAll() {
 export async function importAll(file) {
   const data = JSON.parse(await file.text());
   if (data.app !== 'brote') throw new Error('Este archivo no es una copia de Brote.');
-  for (const s of ['plants', 'species', 'events']) for (const row of data[s] || []) await db.put(s, row);
+  for (const s of ['plants', 'species', 'events', 'sightings']) for (const row of data[s] || []) await db.put(s, row);
   for (const row of data.settings || []) if (row.key !== 'apiKey') await db.put('settings', row);
   for (const p of data.photos || []) {
     await db.put('photos', { id: p.id, date: p.date, blob: base64ToBlob(p.blob), thumb: base64ToBlob(p.thumb) });

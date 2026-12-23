@@ -101,7 +101,7 @@ Responde SOLO con un JSON válido (sin texto antes ni después) con esta forma e
   "summary": "2-3 frases sobre cómo se ve la mata",
   "trend": "mejora" | "igual" | "empeora" | "",
   "findings": [ { "issue": "problema (p. ej. exceso de riego)", "evidence": "qué se ve en la foto", "action": "qué hacer, concreto (p. ej. podar esa hoja)", "box": [ymin, xmin, ymax, xmax] } ],
-  "nextSteps": ["acción corta 1", "acción corta 2"],
+  "nextSteps": ["acción corta y concreta", "otra acción concreta"],
   "care": {
     "light": "", "water": "", "humidity": "", "soil": "", "feed": "",
     "toxic": true, "toxicNote": "toxicidad para perros y gatos",
@@ -116,7 +116,7 @@ Responde SOLO con un JSON válido (sin texto antes ni después) con esta forma e
 }
 Máximo 3 hallazgos y 3 pasos, con frases cortas y concretas.
 "levels" indica la luz que tolera (0 sin luz, 1 poca, 2 indirecta, 3 sol directo). "style" es "De piso", "Vertical" o "Colgante".
-"box" marca DÓNDE está el problema en la PRIMERA foto: un recuadro ajustado a la hoja o zona afectada (la hoja a podar, la mancha, la plaga), con números enteros de 0 a 1000 en el orden [ymin, xmin, ymax, xmax]. Si el problema es de toda la mata o no se ve en un lugar concreto, pon "box": null. Si la mata está sana, "findings" puede ir vacío. Revisa en especial: exceso o falta de riego, quemaduras de sol, falta de luz, plagas (cochinilla, araña roja, mosca blanca, trips, pulgón), hongos, falta de nutrientes y problemas de raíz o maceta.
+Si la mata está sana y no ves ningún problema, "findings" va vacío ([]); nunca escribas "Ninguno". "nextSteps" son 2 o 3 frases completas con acciones reales (nunca números ni textos vacíos). "summary" describe cómo está ESTA mata (hojas, color, firmeza), no qué tipo de planta es. "box" marca DÓNDE está el problema en la PRIMERA foto: un recuadro ajustado a la hoja o zona afectada (la hoja a podar, la mancha, la plaga), con números enteros de 0 a 1000 en el orden [ymin, xmin, ymax, xmax]. Si el problema es de toda la mata o no se ve en un lugar concreto, pon "box": null. Si la mata está sana, "findings" puede ir vacío. Revisa en especial: exceso o falta de riego, quemaduras de sol, falta de luz, plagas (cochinilla, araña roja, mosca blanca, trips, pulgón), hongos, falta de nutrientes y problemas de raíz o maceta.
 Si la foto no muestra una planta, responde {"isPlant": false, "summary": "qué se ve"}.`;
 
   const imgs = Array.isArray(images) ? images : [images];
@@ -150,6 +150,18 @@ Si la foto no muestra una planta, responde {"isPlant": false, "summary": "qué s
     r.idScore = Math.round(top.score * 100);
     r.alternatives = pn.slice(1, 3).map((x) => ({ commonName: x.commonNames[0] || x.latin, latin: x.latin, score: Math.round(x.score * 100) }));
   }
+  return tidy(r);
+}
+
+// Limpia respuestas flojas del modelo: pasos vacíos o como objetos, hallazgos "Ninguno", etc.
+const EMPTY = /^\s*(ningun[oa]?s?|n\/?a|no aplica|nada|sin problemas?|none|-+|\d+\.?)\s*\.?$/i;
+const txt = (x) => (typeof x === 'string' ? x : x && typeof x === 'object' ? (x.text || x.step || x.action || x.accion || x.descripcion || x.description || Object.values(x).find((v) => typeof v === 'string') || '') : String(x ?? '')).trim();
+export function tidy(r) {
+  if (!r || typeof r !== 'object') return r;
+  r.findings = (Array.isArray(r.findings) ? r.findings : []).filter((f) => f && typeof f === 'object' && txt(f.issue) && !EMPTY.test(txt(f.issue)))
+    .map((f) => ({ ...f, issue: txt(f.issue), evidence: EMPTY.test(txt(f.evidence)) ? '' : txt(f.evidence), action: EMPTY.test(txt(f.action)) ? '' : txt(f.action) }));
+  r.nextSteps = (Array.isArray(r.nextSteps) ? r.nextSteps : []).map(txt).filter((x) => x.length > 3 && !EMPTY.test(x));
+  if (!r.nextSteps.length && r.status === 'Sana') r.nextSteps = ['Sigue con sus cuidados de siempre y revisa la tierra antes de regar.', 'Vuelve a escanearla en unas semanas para ver cómo crece.'];
   return r;
 }
 

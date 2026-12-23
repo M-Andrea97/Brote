@@ -1,6 +1,6 @@
 import { CATALOG, LIGHT_LEVELS, SHAPES, ncsuLink, speciesTags, FINDER_TAGS } from './catalog.js';
 import { db, uid, savePhoto, photoURL, photoBase64, blobToBase64, exportAll, importAll, wipeAll, askPersistence } from './db.js';
-import { analyzePhoto, askAssistant, recommend, usage, careFor } from './ai.js';
+import { tidy, identifyPhoto, analyzePhoto, askAssistant, recommend, usage, careFor } from './ai.js';
 import { LOGO, HERO, plantArt, hashCode, I, mascot } from './art.js';
 import { PLACES, isOutside, guessPlace, searchCity, cached as wxCached, loadWeather, sky, lastRain, adviceFor } from './weather.js';
 import { cloudConfig, isConnected, startAnonymous, useLinkCode, googleLogin, createLinkCode, refreshInfo, logout as cloudLogout, syncNow } from './sync.js';
@@ -369,6 +369,8 @@ const routes = [
   [/^\/crecimiento\/(.+)$/, viewGrowth],
   [/^\/vacaciones$/, viewVacation],
   [/^\/luz$/, viewLight],
+  [/^\/album$/, viewAlbum],
+  [/^\/hallazgo\/(.+)$/, viewSighting],
 ];
 
 async function router() {
@@ -380,7 +382,7 @@ async function router() {
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('on', t.dataset.tab === tab));
   const fab = document.getElementById('fab');
   if (fab) {
-    fab.hidden = /^\/(asistente|nueva|editar|escanear|ajustes|comparar|sos|luz|vacaciones|crecimiento)/.test(path);
+    fab.hidden = /^\/(asistente|nueva|editar|escanear|ajustes|comparar|sos|luz|vacaciones|crecimiento|album|hallazgo)/.test(path);
     const pm = path.match(/^\/mata\/([^/?]+)/);
     fab.setAttribute('href', pm ? `#/asistente?plant=${pm[1]}` : '#/asistente');
     fab.setAttribute('aria-label', pm ? 'Pregúntale a Brote sobre esta mata' : 'Pregúntale al asistente de Brote');
@@ -486,6 +488,7 @@ async function viewGarden() {
       <a href="#/luz"><span>☀️</span><b>¿Qué va aquí?</b><small>Mide la luz de un rincón</small></a>
       <a href="#/vacaciones"><span>✈️</span><b>Vacaciones</b><small>Plan para quien las cuide</small></a>
       <a href="#/logros"><span>🏆</span><b>Mis logros</b><small>Lo que has cultivado</small></a>
+      <a href="#/album" class="wide"><span>🔎</span><b>Mi álbum de exploración</b><small>Las matas curiosas que encuentras en caminatas y viajes</small></a>
     </div>`}`);
 
   const demo = $view.querySelector('[data-demo]');
@@ -860,7 +863,7 @@ async function viewPlant(q, id) {
   if (!p) { location.hash = '#/'; return; }
   const sp = await speciesById(p.speciesId);
   const events = await db.eventsFor(id);
-  const scan = events.find((e) => e.type === 'scan');
+  const scan = events.find((e) => e.type === 'scan'); if (scan && scan.data) tidy(scan.data);
   const photos = await photoList(p, events);
   const wDue = nextDue(p, 'water');
   const fDue = nextDue(p, 'feed');
@@ -872,7 +875,7 @@ async function viewPlant(q, id) {
   for (const e of events) {
     const meta = EVENT[e.type] || { label: e.type, icon: I.note };
     let body = '';
-    if (e.type === 'scan' && e.data) {
+    if (e.type === 'scan' && e.data) { tidy(e.data);
       body = `<p><span class="chip ${statusCls(e.data.status)}">${esc(e.data.status)}</span>${e.data.trend ? ` <span class="chip">${I.trend} ${esc(e.data.trend)}</span>` : ''}</p><p>${esc(e.data.summary)}</p>`;
       if (e.data.findings?.length) body += `<p><b>Hallazgos:</b> ${e.data.findings.map((x) => esc(x.issue)).join(', ')}</p>`;
     }
@@ -1289,7 +1292,7 @@ function markedPhoto(url, findings, cls = '') {
 
 async function renderScanResult() {
   const s = state.scan;
-  const r = s.result;
+  const r = tidy(s.result);
   const sp = s.species;
   const cls = statusCls(r.status);
   const savedPlant = s.saved ? await db.get('plants', s.saved) : null;
@@ -1734,13 +1737,20 @@ async function buildICS() {
 async function exportCalendar() {
   const { text, n } = await buildICS();
   if (!n) { toast('No hay recordatorios para agregar'); return; }
-  const file = new File([text], 'Brote recordatorios.ics', { type: 'text/calendar' });
-  if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: 'Recordatorios de Brote' }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  // El celular abre el enlace con su app de Calendario y ofrece "Agregar todo".
+  try {
+    toast('Abriendo tu calendario…');
+    const r = await (await fetch('/api/calendario', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) })).json();
+    if (!r.id) throw new Error();
+    const url = `${location.origin}/api/calendario/${r.id}.ics`;
+    const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel = 'noopener';
+    document.body.appendChild(a); a.click(); a.remove();
+    sheet(`<div class="center">${mascot('happy', 'mascot big')}<h2>Casi listo</h2><p class="lead">Se abrió tu calendario con ${plural(n, 'recordatorio', 'recordatorios')}. Toca <b>Agregar todo</b> y te sonarán a la hora que elegiste.</p>
+      <a class="btn btn-soft btn-block" href="${url}" target="_blank" rel="noopener">No se abrió, intentar otra vez</a><div style="height:8px"></div><button class="btn btn-dark btn-block" data-x>Listo</button></div>`, (el, close) => { el.querySelector('[data-x]').onclick = close; });
+  } catch {
+    const file = new File([text], 'Brote.ics', { type: 'text/calendar' });
+    const u = URL.createObjectURL(file); const a = document.createElement('a'); a.href = u; a.download = file.name; document.body.appendChild(a); a.click(); a.remove();
   }
-  const url = URL.createObjectURL(file);
-  const a = document.createElement('a'); a.href = url; a.download = file.name; document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
 // ================= Plan de recuperación (SOS) =================
@@ -2170,6 +2180,159 @@ async function fitCard(sp) {
   return `<div class="fit"><div class="fit-head"><b>¿Es para ti?</b><span>${fits >= 4 ? 'Muy compatible con tu hogar' : fits >= 3 ? 'Compatible con algunos cuidados' : 'Piénsalo bien'}</span></div><ul>${rows.join('')}</ul>
     <p class="small" style="margin:8px 0 0"><b>Dónde ponerla:</b> ${placeAdvice(sp.levels)}</p>
     ${pr.time || pr.exp || hasPets(pr) ? '' : '<button class="link-btn" data-home>Cuéntale a Brote de tu hogar para afinar esto</button>'}</div>`;
+}
+
+// ================= Álbum de exploración =================
+// Matas que encuentras en caminatas y viajes. No son de tu jardín: es tu colección de hallazgos.
+async function wikiInfo(latin) {
+  const key = 'wikiInfo:' + latin;
+  try { const c = JSON.parse(localStorage.getItem(key) || 'null'); if (c) return c; } catch { /* */ }
+  for (const lang of ['es', 'en']) {
+    try {
+      const r = await fetch(`https://${lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(latin.replace(/ /g, '_'))}`, { signal: AbortSignal.timeout(6000) });
+      if (!r.ok) continue;
+      const d = await r.json();
+      if (!d.extract || d.type === 'disambiguation') continue;
+      const out = { extract: d.extract.split('. ').slice(0, 3).join('. ').replace(/\.?$/, '.'), url: d.content_urls?.mobile?.page || '', lang };
+      try { localStorage.setItem(key, JSON.stringify(out)); } catch { /* */ }
+      return out;
+    } catch { /* */ }
+  }
+  return null;
+}
+async function sightings() { return (await db.all('sightings')).sort((a, b) => b.date - a.date); }
+
+async function viewAlbum() {
+  const list = await sightings();
+  const species = new Map();
+  for (const s of list) { const k = (s.latin || s.commonName || '?').toLowerCase(); species.set(k, (species.get(k) || 0) + 1); }
+  const places = new Set(list.map((s) => (s.place || '').trim().toLowerCase()).filter(Boolean));
+  const share = await db.setting('albumShare', null);
+  render(`${backBar('#/')}
+    <div class="album-head"><div><h1 class="page-title" style="margin:0">Mi álbum de exploración</h1><p class="page-sub" style="margin:4px 0 0">Las matas que encuentras en caminatas y viajes. No son de tu jardín: son tus hallazgos.</p></div></div>
+    <div class="gstats" style="grid-template-columns:repeat(3,minmax(0,1fr))">
+      <div><b>${species.size}</b><span>${species.size === 1 ? 'especie' : 'especies'}</span></div>
+      <div><b>${list.length}</b><span>${list.length === 1 ? 'hallazgo' : 'hallazgos'}</span></div>
+      <div><b>${places.size}</b><span>${places.size === 1 ? 'lugar' : 'lugares'}</span></div>
+    </div>
+    <button class="btn btn-dark btn-block" data-new style="margin-top:14px">${I.camera} Nuevo hallazgo</button>
+    ${list.length ? `<div class="album-grid">${(await Promise.all(list.map(async (s) => `<a class="acard" href="#/hallazgo/${s.id}"><img src="${await photoURL(s.photoId)}" alt=""><div><b>${esc(s.commonName || s.latin || 'Sin identificar')}</b><small>${esc(s.place || '')}${s.place ? ' · ' : ''}${fmtDate(s.date, { day: 'numeric', month: 'short', year: 'numeric' })}</small></div></a>`))).join('')}</div>
+      <div class="section-title"><h2 style="font-size:22px">Compártelo</h2></div>
+      <div class="card-note small"><p style="margin:0 0 10px">Crea un enlace de tu álbum para mostrárselo a tus amigos o a tu grupo de caminatas. Solo lo ve quien tenga el enlace.</p>
+        <button class="btn btn-soft btn-block" data-pub>${I.link} ${share ? 'Actualizar y compartir mi álbum' : 'Crear enlace de mi álbum'}</button>
+        ${share ? `<p class="hint" style="margin:8px 0 0">Tu álbum: <b>brote-jardin.pages.dev/album.html#${esc(share.id)}</b> · <button class="link-btn" data-unpub>Dejar de compartir</button></p>` : ''}</div>`
+      : `<div class="empty album-empty">${mascot('happy', 'mascot big')}<p><b>Tu primer hallazgo te espera.</b><br>La próxima vez que salgas a caminar y veas una mata curiosa, tómale una foto. Brote la identifica y la guarda aquí con el lugar y la fecha.</p></div>`}`);
+  $view.querySelector('[data-new]').onclick = newSighting;
+  const pub = $view.querySelector('[data-pub]');
+  if (pub) pub.onclick = () => publishAlbum(pub);
+  const un = $view.querySelector('[data-unpub]');
+  if (un) un.onclick = async () => { const sh = await db.setting('albumShare', null); try { await fetch('/api/album', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'delete', id: sh.id, key: sh.key }) }); } catch { /* */ } await db.set('albumShare', null); toast('Tu álbum ya no está compartido'); viewAlbum(); };
+}
+
+async function newSighting() {
+  const file = await pickPhoto(); if (!file) return;
+  const photoId = await savePhoto(file);
+  const url = await photoURL(photoId, true);
+  let opts = null, chosen = 0;
+  const draw = (el) => {
+    el.querySelector('#sres').innerHTML = opts === null ? `<div class="center" style="padding:14px"><div class="spinner"></div><p class="small muted">Identificando…</p></div>`
+      : opts.length ? `<p class="label" style="margin:4px 0 8px">¿Cuál es?</p>${opts.map((o, i) => `<button class="opt ${i === chosen ? 'on' : ''}" data-o="${i}"><b>${esc(o.commonName)}</b><i>${esc(o.latin)}</i><em>${o.score}%</em></button>`).join('')}<button class="opt ${chosen === -1 ? 'on' : ''}" data-o="-1"><b>No sé cuál es</b><i>Guárdala sin nombre y escríbelo después</i></button>`
+      : '<p class="small muted">No pude reconocerla. Puedes escribir su nombre abajo.</p>';
+    el.querySelectorAll('[data-o]').forEach((b) => b.onclick = () => { chosen = Number(b.dataset.o); draw(el); });
+  };
+  sheet(`<h2>Nuevo hallazgo</h2><img src="${url}" alt="" class="sight-prev">
+    <div id="sres"></div>
+    <div class="field" style="margin-top:10px"><label for="sn">Nombre (si lo sabes o quieres cambiarlo)</label><input id="sn" class="input" placeholder="Ej: Frailejón"></div>
+    <div class="field"><label for="sp">¿Dónde la encontraste?</label><input id="sp" class="input" placeholder="Ej: Páramo de Sumapaz, Quebrada La Vieja…"></div>
+    <div class="field"><label for="sx">Nota</label><input id="sx" class="input" placeholder="Ej: Junto al sendero, tenía flores moradas"></div>
+    <button class="btn btn-dark btn-block" data-save>Guardar en mi álbum</button>`, async (el, close) => {
+    draw(el);
+    el.querySelector('[data-save]').onclick = async () => {
+      const o = opts && chosen >= 0 ? opts[chosen] : null;
+      const typed = el.querySelector('#sn').value.trim();
+      const s = { id: uid(), photoId, date: Date.now(), place: el.querySelector('#sp').value.trim(), note: el.querySelector('#sx').value.trim(), commonName: typed || o?.commonName || '', latin: o?.latin || '', score: o?.score || null };
+      const before = (await sightings()).some((x) => x.latin && x.latin === s.latin);
+      await db.put('sightings', s);
+      close();
+      if (s.latin && !before) { confetti(); cheer('¡Especie nueva en tu álbum!'); } else cheer('¡Guardada!');
+      location.hash = `#/hallazgo/${s.id}`;
+    };
+    try {
+      const b64 = await photoBase64(photoId, 1024);
+      const res = await identifyPhoto([b64]);
+      opts = (res || []).filter((x) => x.latin).slice(0, 3).map((x) => ({ commonName: x.commonNames?.[0] || x.latin, latin: x.latin, score: Math.round(x.score * 100) }));
+      if (!opts.length || opts[0].score < 10) chosen = opts.length ? 0 : -1;
+    } catch { opts = []; chosen = -1; }
+    if (el.isConnected) draw(el);
+  });
+}
+
+async function viewSighting(q, id) {
+  const s = await db.get('sightings', id); if (!s) { location.hash = '#/album'; return; }
+  const same = (await sightings()).filter((x) => x.latin && x.latin === s.latin);
+  const inCatalog = s.latin ? (await allSpecies()).find((x) => (x.latin || '').toLowerCase() === s.latin.toLowerCase()) : null;
+  render(`${backBar('#/album')}
+    <div class="sight-photo"><img src="${await photoURL(s.photoId, true)}" alt=""></div>
+    <h1 class="page-title" style="margin:14px 0 2px">${esc(s.commonName || s.latin || 'Sin identificar')}</h1>
+    ${s.latin ? `<p class="latin" style="margin:0 0 6px"><i>${esc(s.latin)}</i>${s.score ? ` · ${s.score}% de coincidencia` : ''}</p>` : ''}
+    <p class="page-sub" style="margin:0">📍 ${esc(s.place || 'Lugar sin anotar')} · ${fmtDate(s.date, { day: 'numeric', month: 'long', year: 'numeric' })}${same.length > 1 ? ` · la has encontrado ${same.length} veces` : ''}</p>
+    ${s.note ? `<p style="margin:12px 0 0">“${esc(s.note)}”</p>` : ''}
+    <div id="wiki"></div>
+    <div class="stack" style="margin-top:16px">
+      <button class="btn btn-dark btn-block" data-share>${I.share} Compartir este hallazgo</button>
+      ${inCatalog ? `<a class="btn btn-soft btn-block" href="#/guia/${inCatalog.id}">¿La puedo tener en casa? Ver su guía</a>` : ''}
+      <button class="btn btn-soft btn-block" data-edit>Editar nombre, lugar o nota</button>
+      <button class="btn btn-ghost btn-block" data-del style="color:var(--danger,#B3261E)">Borrar del álbum</button>
+    </div>`);
+  if (s.latin) wikiInfo(s.latin).then((w) => { const box = $view.querySelector('#wiki'); if (w && box) box.innerHTML = `<div class="card-note small" style="margin-top:14px"><b>Dato curioso</b><p style="margin:6px 0 0">${esc(w.extract)}</p>${w.url ? `<a class="link-btn" href="${esc(w.url)}" target="_blank" rel="noopener">Leer más en Wikipedia</a>` : ''}</div>`; });
+  $view.querySelector('[data-share]').onclick = () => sightingCard(s);
+  $view.querySelector('[data-del]').onclick = async () => { if (!(await confirmSheet('¿Borrar este hallazgo?', 'Se quita de tu álbum. No se puede deshacer.', 'Borrar', true))) return; await db.del('sightings', id); location.hash = '#/album'; };
+  $view.querySelector('[data-edit]').onclick = () => sheet(`<h2>Editar hallazgo</h2>
+    <div class="field"><label for="en">Nombre</label><input id="en" class="input" value="${esc(s.commonName || '')}"></div>
+    <div class="field"><label for="ep">Lugar</label><input id="ep" class="input" value="${esc(s.place || '')}"></div>
+    <div class="field"><label for="ex">Nota</label><input id="ex" class="input" value="${esc(s.note || '')}"></div>
+    <button class="btn btn-dark btn-block" data-ok>Guardar</button>`, (el, close) => {
+    el.querySelector('[data-ok]').onclick = async () => { s.commonName = el.querySelector('#en').value.trim(); s.place = el.querySelector('#ep').value.trim(); s.note = el.querySelector('#ex').value.trim(); await db.put('sightings', s); close(); viewSighting(q, id); };
+  });
+}
+
+async function sightingCard(s) {
+  toast('Preparando tu tarjeta…');
+  const W = 1080, H = 1350; const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d');
+  g.fillStyle = '#F3EEDC'; g.fillRect(0, 0, W, H);
+  g.save(); g.beginPath(); g.roundRect(70, 70, W - 140, 900, 48); g.clip();
+  try { drawCover(g, await loadImg(await photoURL(s.photoId, true)), 70, 70, W - 140, 900); } catch { g.fillStyle = '#DDEDDC'; g.fillRect(70, 70, W - 140, 900); }
+  g.restore();
+  g.strokeStyle = '#1A4D3B'; g.lineWidth = 4; g.setLineDash([14, 10]); g.strokeRect(50, 50, W - 100, H - 100); g.setLineDash([]);
+  g.fillStyle = '#1A4D3B'; g.font = '700 38px Nunito, system-ui, sans-serif'; g.fillText('Encontré esta mata 🔎', 90, 1040);
+  let fs = 80; g.font = `800 ${fs}px Nunito, system-ui, sans-serif`; const nm = s.commonName || s.latin || 'Una mata curiosa';
+  while (g.measureText(nm).width > W - 180 && fs > 50) { fs -= 4; g.font = `800 ${fs}px Nunito, system-ui, sans-serif`; }
+  g.fillText(nm, 90, 1125);
+  g.font = 'italic 500 38px Nunito, system-ui, sans-serif'; g.fillStyle = '#3F6B5A'; if (s.latin) g.fillText(s.latin, 90, 1180);
+  g.font = '700 36px Nunito, system-ui, sans-serif'; g.fillStyle = '#1A4D3B';
+  g.fillText(`📍 ${(s.place || 'De excursión').slice(0, 38)} · ${fmtDate(s.date, { day: 'numeric', month: 'short', year: 'numeric' })}`, 90, 1240);
+  g.font = '600 28px Nunito, system-ui, sans-serif'; g.fillStyle = '#5E8574'; g.fillText('Mi álbum de exploración · Brote 🌱', 90, 1290);
+  const blob = await new Promise((ok) => c.toBlob(ok, 'image/png'));
+  const file = new File([blob], `${(s.commonName || 'hallazgo').replace(/[^\p{L}\p{N} _-]/gu, '')} - Brote.png`, { type: 'image/png' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], text: `Encontré ${s.commonName || 'esta mata'}${s.place ? ' en ' + s.place : ''} 🌱` }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  const u = URL.createObjectURL(blob);
+  sheet(`<h2>Tu tarjeta</h2><img src="${u}" alt="" style="width:100%;border-radius:18px"><div style="height:12px"></div><a class="btn btn-dark btn-block" href="${u}" download="${esc(file.name)}">Descargar imagen</a>`);
+}
+
+async function publishAlbum(btn) {
+  btn.setAttribute('disabled', ''); toast('Preparando tu álbum…');
+  try {
+    const items = [];
+    for (const s of (await sightings()).slice(0, 60)) items.push({ name: s.commonName || s.latin || 'Sin identificar', latin: s.latin || '', place: s.place || '', note: s.note || '', date: s.date, img: await photoBase64(s.photoId, 420) });
+    const sh = await db.setting('albumShare', null);
+    const r = await (await fetch('/api/album', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: sh?.id, key: sh?.key, items }) })).json();
+    if (!r.id) throw new Error(r.error || 'No se pudo crear el enlace');
+    await db.set('albumShare', { id: r.id, key: r.key || sh?.key });
+    const link = `https://brote-jardin.pages.dev/album.html#${r.id}`;
+    if (navigator.share) { try { await navigator.share({ text: `Mira mi álbum de exploración en Brote 🌱 ${link}` }); } catch { /* */ } }
+    else { try { await navigator.clipboard.writeText(link); toast('Enlace copiado'); } catch { /* */ } }
+    viewAlbum();
+  } catch (e) { toast(e.message); btn.removeAttribute('disabled'); }
 }
 
 // ---------------- Ciudad y clima ----------------

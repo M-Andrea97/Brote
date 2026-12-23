@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Álbum de exploración · Brote</title>
+<link rel="icon" href="icons/favicon.png">
+<style>
+:root { --green: #1A4D3B; --paper: #F3EEDC; --bg: #F7F8F3; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--green); font: 16px/1.5 system-ui, -apple-system, sans-serif; }
+main { max-width: 900px; margin: 0 auto; padding: 26px 16px 60px; }
+header { display: flex; gap: 14px; align-items: center; margin-bottom: 18px; }
+header img { width: 56px; height: 56px; border-radius: 14px; }
+h1 { font-family: Georgia, serif; font-weight: 600; font-size: clamp(28px, 6vw, 40px); line-height: 1.05; margin: 0; }
+.sub { margin: 4px 0 0; color: #4F6E61; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); gap: 14px; }
+.card { background: #fff; border-radius: 16px; padding: 10px 10px 14px; box-shadow: 0 6px 20px rgba(26,77,59,.10); transform: rotate(var(--r)); }
+.card img { width: 100%; aspect-ratio: 4/5; object-fit: cover; border-radius: 10px; display: block; background: #DDEDDC; }
+.card b { display: block; margin-top: 8px; font-size: 16px; }
+.card i { display: block; font-size: 13.5px; color: #4F6E61; }
+.card small { display: block; font-size: 13px; color: #4F6E61; margin-top: 4px; }
+.card p { margin: 6px 0 0; font-size: 13.5px; }
+.msg { text-align: center; padding: 50px 10px; }
+.foot { text-align: center; font-size: 14px; margin-top: 30px; }
+.foot a { color: var(--green); font-weight: 700; }
+</style>
+</head>
+<body>
+<main id="app"><p class="msg">Cargando el álbum…</p></main>
+<script>
+{
+  const id = location.hash.slice(1);
+  const app = document.getElementById('app');
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  fetch('/api/album?id=' + encodeURIComponent(id)).then((r) => r.json()).then((d) => {
+    if (!d.items) { app.innerHTML = `<p class="msg">${esc(d.error || 'No encontré este álbum.')}</p>`; return; }
+    const sp = new Set(d.items.map((x) => (x.latin || x.name).toLowerCase()));
+    app.innerHTML = `<header><img src="icons/icon-180.png" alt=""><div><h1>Álbum de exploración</h1><p class="sub">${sp.size} ${sp.size === 1 ? 'especie' : 'especies'} · ${d.items.length} ${d.items.length === 1 ? 'hallazgo' : 'hallazgos'}</p></div></header>
+      <div class="grid">${d.items.map((x, i) => `<div class="card" style="--r:${(i % 3 - 1) * 0.8}deg">${x.img ? `<img src="data:image/jpeg;base64,${x.img}" alt="${esc(x.name)}">` : ''}<b>${esc(x.name)}</b>${x.latin ? `<i>${esc(x.latin)}</i>` : ''}<small>📍 ${esc(x.place || 'De excursión')} · ${new Date(x.date).toLocaleDateString('es-CO', { day: 'numeric', month: 'short', year: 'numeric' })}</small>${x.note ? `<p>“${esc(x.note)}”</p>` : ''}</div>`).join('')}</div>
+      <p class="foot">Hecho con <a href="./">Brote</a>, la app gratis para cuidar matas y guardar tus hallazgos.</p>`;
+  }).catch(() => { app.innerHTML = '<p class="msg">Sin conexión. Inténtalo de nuevo.</p>'; });
+}
+</script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 // Brote · Jardín en la nube (Cloudflare D1). Copia automática y sincronización entre dispositivos.
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
-const STORES = ['plants', 'species', 'events', 'settings'];
+const STORES = ['plants', 'species', 'events', 'settings', 'sightings'];
 
 let ready = false;
 async function setup(db) {
