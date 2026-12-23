@@ -335,6 +335,14 @@ async function wikiPhoto(latin) {
   const name = (latin || '').trim();
   if (!name) return null;
   if (name in wikiCache) return wikiCache[name];
+  // Foto concreta de Wikimedia Commons (cuando el artículo de Wikipedia no trae foto).
+  if (name.startsWith('File:')) {
+    try {
+      const d = await (await fetch(`https://commons.wikimedia.org/w/api.php?origin=*&format=json&action=query&titles=${encodeURIComponent(name)}&prop=imageinfo&iiprop=url&iiurlwidth=640`)).json();
+      const u = Object.values(d.query?.pages || {})[0]?.imageinfo?.[0]?.thumburl || null;
+      wikiCache[name] = u; return u;
+    } catch { return null; }
+  }
   let url = null;
   for (const lang of ['en', 'es']) {
     try {
@@ -2858,7 +2866,7 @@ const PESTS = [
   { k: 'trips', name: 'Trips', wiki: 'Thrips', icon: '🦟', signs: 'Manchas plateadas con puntitos negros; hojas deformes. Insectos alargados y muy pequeños.', cause: 'Entran desde afuera o con flores y matas nuevas.', fix: ['Aísla la mata.', 'Duchas suaves para arrastrarlos.', 'Trampas adhesivas azules o amarillas cerca.', 'Neem o jabón potásico cada 5 días por 3–4 semanas.'], prevent: 'Revisa las flores que llegan a casa y mantén las hojas limpias.' },
   { k: 'mosca', name: 'Mosca blanca', wiki: 'Whitefly', icon: '🪰', signs: 'Moscas blancas diminutas que vuelan al mover la mata; hojas amarillentas y pegajosas.', cause: 'Calor, poca ventilación y matas cercanas infestadas.', fix: ['Trampas adhesivas amarillas.', 'Aspira suavemente las moscas del envés.', 'Jabón potásico o neem cada 5–7 días.'], prevent: 'Ventila el espacio y revisa el envés de las hojas.' },
   { k: 'hongos', name: 'Hongos y moho', wiki: 'Powdery mildew', icon: '🍄', signs: 'Polvillo blanco en las hojas, manchas marrones con borde amarillo o moho en la tierra.', cause: 'Exceso de humedad, agua en las hojas y poca ventilación.', fix: ['Corta las hojas afectadas con tijeras limpias.', 'Riega a la tierra, no a las hojas.', 'Ventila mejor y separa las matas.', 'Fungicida de cobre o bicarbonato diluido (1 cucharadita por litro).'], prevent: 'No mojes las hojas al regar y deja que la tierra se seque un poco.' },
-  { k: 'raiz', name: 'Pudrición de raíces', wiki: 'Root rot', icon: '🥀', signs: 'Hojas amarillas y blandas, tallo flojo en la base, tierra que huele mal aunque esté húmeda.', cause: 'Riego en exceso o maceta sin huecos de drenaje.', fix: ['Saca la mata de la maceta y revisa las raíces.', 'Corta las raíces negras y blandas.', 'Siémbrala en tierra nueva y aireada, en maceta con huecos.', 'Riega poco hasta que se recupere.'], prevent: 'Revisa la tierra antes de regar y usa macetas con drenaje.' },
+  { k: 'raiz', name: 'Pudrición de raíces', wiki: 'File:Root rot in cicer arietinum (hydro-grown).jpg', icon: '🥀', signs: 'Hojas amarillas y blandas, tallo flojo en la base, tierra que huele mal aunque esté húmeda.', cause: 'Riego en exceso o maceta sin huecos de drenaje.', fix: ['Saca la mata de la maceta y revisa las raíces.', 'Corta las raíces negras y blandas.', 'Siémbrala en tierra nueva y aireada, en maceta con huecos.', 'Riega poco hasta que se recupere.'], prevent: 'Revisa la tierra antes de regar y usa macetas con drenaje.' },
   { k: 'sol', name: 'Quemaduras de sol', wiki: 'Sunscald', icon: '☀️', signs: 'Manchas secas blancas, beige o marrones en las hojas que miran a la ventana.', cause: 'Sol directo fuerte, sobre todo detrás del vidrio o después de un cambio de lugar.', fix: ['Aléjala de la ventana o pon una cortina delgada.', 'Las manchas no se recuperan: corta las hojas muy dañadas.', 'Acostúmbrala poco a poco si quieres más luz.'], prevent: 'Cambia las matas de lugar de forma gradual.' },
   { k: 'nutrientes', name: 'Falta de nutrientes', wiki: 'Chlorosis', icon: '🍂', signs: 'Hojas viejas amarillas de forma pareja, hojas nuevas pequeñas o pálidas, crecimiento lento.', cause: 'Mucho tiempo sin abono o tierra agotada.', fix: ['Abona con fertilizante para plantas de interior a la mitad de la dosis.', 'Si lleva más de 2 años en la misma tierra, trasplántala.', 'Riega bien antes de abonar para no quemar raíces.'], prevent: 'Abona en temporada de crecimiento según su guía.' },
 ];
