@@ -1,5 +1,5 @@
 import { CATALOG, LIGHT_LEVELS, SHAPES, ncsuLink, speciesTags, FINDER_TAGS } from './catalog.js';
-import { db, uid, savePhoto, photoURL, photoBase64, blobToBase64, exportAll, importAll, wipeAll, askPersistence } from './db.js';
+import { db, uid, savePhoto, photoURL, photoBase64, blobToBase64, exportAll, importAll, wipeAll, askPersistence, onLocalChange } from './db.js';
 import { tidy, identifyPhoto, analyzePhoto, askAssistant, recommend, usage, careFor } from './ai.js';
 import { LOGO, HERO, plantArt, hashCode, I, mascot } from './art.js';
 import { PLACES, isOutside, guessPlace, searchCity, cached as wxCached, loadWeather, sky, lastRain, adviceFor } from './weather.js';
@@ -1734,24 +1734,19 @@ async function buildICS() {
   L.push('END:VCALENDAR');
   return { text: L.join('\r\n'), n };
 }
-async function exportCalendar() {
+// El calendario vive en un enlace fijo por celular; Brote lo actualiza solo cuando cambian tus matas.
+let calTimer = null;
+async function refreshCalFeed() {
   const { text, n } = await buildICS();
-  if (!n) { toast('No hay recordatorios para agregar'); return; }
-  // El celular abre el enlace con su app de Calendario y ofrece "Agregar todo".
+  const cur = await db.setting('calFeed', null);
   try {
-    toast('Abriendo tu calendario…');
-    const r = await (await fetch('/api/calendario', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) })).json();
-    if (!r.id) throw new Error();
-    const url = `${location.origin}/api/calendario/${r.id}.ics`;
-    const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel = 'noopener';
-    document.body.appendChild(a); a.click(); a.remove();
-    sheet(`<div class="center">${mascot('happy', 'mascot big')}<h2>Casi listo</h2><p class="lead">Se abrió tu calendario con ${plural(n, 'recordatorio', 'recordatorios')}. Toca <b>Agregar todo</b> y te sonarán a la hora que elegiste.</p>
-      <a class="btn btn-soft btn-block" href="${url}" target="_blank" rel="noopener">No se abrió, intentar otra vez</a><div style="height:8px"></div><button class="btn btn-dark btn-block" data-x>Listo</button></div>`, (el, close) => { el.querySelector('[data-x]').onclick = close; });
-  } catch {
-    const file = new File([text], 'Brote.ics', { type: 'text/calendar' });
-    const u = URL.createObjectURL(file); const a = document.createElement('a'); a.href = u; a.download = file.name; document.body.appendChild(a); a.click(); a.remove();
-  }
+    const r = await (await fetch('/api/calendario', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, id: cur?.id, key: cur?.key }) })).json();
+    if (r.id) { await db.set('calFeed', { id: r.id, key: r.key, n, at: Date.now() }); return { id: r.id, n }; }
+  } catch { /* sin conexión */ }
+  return cur ? { id: cur.id, n } : null;
 }
+function scheduleCalFeed() { clearTimeout(calTimer); calTimer = setTimeout(async () => { if (await db.setting('calFeed', null)) refreshCalFeed(); }, 8000); }
+const calUrl = (id, proto = 'https') => `${proto}://brote-jardin.pages.dev/api/calendario/${id}.ics`;
 
 // ================= Plan de recuperación (SOS) =================
 const SYMPTOMS = [['amarillas', 'Hojas amarillas'], ['manchas', 'Manchas oscuras'], ['caidas', 'Hojas caídas o blandas'], ['insectos', 'Insectos o telitas'], ['puntas', 'Puntas secas'], ['nocrece', 'No crece']];
@@ -2366,6 +2361,7 @@ function citySheet(done) {
 
 // ---------------- Ajustes ----------------
 async function viewSettings() {
+  const calFeed = await db.setting('calFeed', null);
   const city = await db.setting('city', null);
   const prof = await db.setting('profile', null);
   const rem = await getRem();
@@ -2397,8 +2393,11 @@ async function viewSettings() {
     <div class="card-note small" style="margin-top:10px">
       <p style="margin:0 0 10px"><b>¿Quieres avisos aunque no abras Brote?</b> Agrégalos al calendario de tu celular: te suena a la hora que elijas. Es gratis.</p>
       <div class="field" style="margin:0 0 10px"><label for="rh">¿A qué hora te aviso?</label><input type="time" id="rh" class="input" value="${rem.hour}"></div>
-      <button class="btn btn-dark btn-block" data-ics>${I.cal} Agregar al calendario</button>
-      <p class="hint" style="margin:8px 0 0">Si cambias los riegos o agregas matas, vuelve a agregarlos.</p></div>
+      ${calFeed ? `<a class="btn btn-dark btn-block" href="${calUrl(calFeed.id)}" target="_blank" rel="noopener">${I.cal} Agregar al calendario</a>
+        <a class="btn btn-soft btn-block" href="${calUrl(calFeed.id, 'webcal')}" style="margin-top:8px">🔄 Suscribirme: se actualiza solo</a>
+        <p class="hint" style="margin:8px 0 0"><b>Agregar</b> abre tu calendario: toca <b>Agregar todo</b>. Con <b>Suscribirme</b>, los cambios de riego llegan solos; si el iPhone muestra <b>Eliminar alertas</b>, apágalo para que te suene.</p>`
+      : `<button class="btn btn-dark btn-block" data-ics>${I.cal} Preparar mis recordatorios</button>`}
+</div>
 
     <div class="section-title"><h2 style="font-size:20px">Modo vacaciones</h2></div>
     <a class="set-row" href="#/vacaciones"><span>✈️</span><span><b>¿Te vas de viaje?</b>Arma un plan para quien cuide tus matas</span><em>Abrir</em></a>
@@ -2434,8 +2433,17 @@ async function viewSettings() {
   $view.querySelector('[data-city]').onclick = () => citySheet(() => viewSettings());
   $view.querySelector('[data-home]').onclick = () => homeSheet(() => viewSettings());
   $view.querySelectorAll('[data-rem]').forEach((b) => b.onclick = async () => { const r = await getRem(); r[b.dataset.rem] = b.classList.toggle('on'); await db.set('reminders', r); });
-  $view.querySelector('#rh').onchange = async (e) => { const r = await getRem(); r.hour = e.target.value || '08:00'; await db.set('reminders', r); };
-  $view.querySelector('[data-ics]').onclick = exportCalendar;
+  $view.querySelector('#rh').onchange = async (e) => { const r = await getRem(); r.hour = e.target.value || '08:00'; await db.set('reminders', r); if (calFeed) refreshCalFeed(); };
+  $view.querySelectorAll('[data-rem]').forEach((b) => b.addEventListener('click', () => calFeed && scheduleCalFeed()));
+  const ics = $view.querySelector('[data-ics]');
+  if (ics) ics.onclick = async () => {
+    ics.setAttribute('disabled', ''); ics.textContent = 'Preparando…';
+    const f = await refreshCalFeed();
+    if (!f) { toast('Sin conexión. Inténtalo otra vez.'); ics.removeAttribute('disabled'); return; }
+    if (!f.n) toast('Aún no hay riegos para agregar');
+    await viewSettings(); document.getElementById('recordatorios')?.scrollIntoView({ block: 'start' });
+  };
+  if (calFeed && Date.now() - (calFeed.at || 0) > 3600e3) refreshCalFeed();
   const cm = $view.querySelector('[data-cammode]');
   if (cm) cm.onclick = async () => { const on = cm.classList.toggle('on'); await db.set('camMode', on ? 'system' : 'live'); toast(on ? 'Usarás la cámara del iPhone' : 'Usarás la cámara dentro de Brote'); };
   $view.querySelector('[data-export]').onclick = async (e) => {
@@ -2583,6 +2591,7 @@ window.addEventListener('hashchange', router);
     }
     await db.set('migAutoRiego', true);
   }
+  onLocalChange(scheduleCalFeed);
   state.prevOpen = await db.setting('lastOpen', null) || Date.now();
   db.set('lastOpen', Date.now());
   const city0 = await db.setting('city', null);

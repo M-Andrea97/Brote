@@ -9,8 +9,18 @@ export async function onRequestPost({ request, env }) {
   let body; try { body = await request.json(); } catch { return json({ error: 'Petición no válida' }, 400); }
   const text = String(body.text || '');
   if (!text.startsWith('BEGIN:VCALENDAR') || text.length > 200000) return json({ error: 'Calendario no válido' }, 400);
-  const id = rand(12);
+  const exp = Date.now() + 400 * 864e5; // se renueva cada vez que la app lo actualiza
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS calendar_keys (id TEXT PRIMARY KEY, key TEXT NOT NULL)').run();
+  if (/^[a-f0-9]{24}$/.test(body.id || '') && body.key) {
+    const k = await env.DB.prepare('SELECT key FROM calendar_keys WHERE id = ?').bind(body.id).first();
+    if (k && k.key === String(body.key)) {
+      await env.DB.prepare('INSERT INTO calendars (id, text, expires) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET text = excluded.text, expires = excluded.expires').bind(body.id, text, exp).run();
+      return json({ id: body.id, key: body.key });
+    }
+  }
+  const id = rand(12), key = rand(16);
   await env.DB.prepare('DELETE FROM calendars WHERE expires < ?').bind(Date.now()).run();
-  await env.DB.prepare('INSERT INTO calendars (id, text, expires) VALUES (?, ?, ?)').bind(id, text, Date.now() + 2 * 864e5).run();
-  return json({ id });
+  await env.DB.prepare('INSERT INTO calendars (id, text, expires) VALUES (?, ?, ?)').bind(id, text, exp).run();
+  await env.DB.prepare('INSERT INTO calendar_keys (id, key) VALUES (?, ?)').bind(id, key).run();
+  return json({ id, key });
 }
