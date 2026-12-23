@@ -552,3 +552,11 @@ select.input { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://ww
 .opt.on { box-shadow: inset 0 0 0 2.5px var(--green); background: #F1F8F1; }
 .opt b { font-size: 15px; } .opt i { grid-column: 1; font-size: 13px; color: var(--muted); } .opt em { grid-row: 1 / span 2; grid-column: 2; align-self: center; font-style: normal; font-weight: 800; color: var(--green); }
 .tools a.wide { grid-column: 1 / -1; background: #F3EEDC; box-shadow: inset 0 0 0 1.5px #E2D6AE; }
+
+/* Ventanas: siempre se pueden cerrar y las fotos grandes no las tapan */
+.sheet { overscroll-behavior: contain; }
+.sheet-x { position: sticky; top: 0; float: right; margin: -4px -6px 0 8px; width: 38px; height: 38px; border-radius: 50%; border: 0; background: var(--pill, #E8EFE6); color: var(--green); display: grid; place-items: center; cursor: pointer; z-index: 3; font-size: 16px; }
+.sheet-x svg { width: 18px; height: 18px; }
+.sheet img, .sheet canvas, .vid-wrap canvas { max-height: 56dvh; width: auto !important; max-width: 100%; margin: 0 auto; display: block; object-fit: contain; }
+/* Comparar: la foto deja hacer scroll hacia arriba/abajo; solo el gesto de lado mueve la línea */
+.compare { touch-action: pan-y; max-height: 62dvh; aspect-ratio: auto; height: min(62dvh, calc((100vw - 32px) * 4 / 3)); }

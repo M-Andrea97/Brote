@@ -81,9 +81,15 @@ function md(text) {
 // ---------------- Hojas inferiores ----------------
 function sheet(html, onMount) {
   const root = document.getElementById('sheet-root');
-  root.innerHTML = `<div class="sheet-backdrop"></div><div class="sheet" role="dialog" aria-modal="true"><div class="grab"></div>${html}</div>`;
+  root.innerHTML = `<div class="sheet-backdrop"></div><div class="sheet" role="dialog" aria-modal="true"><div class="grab"></div><button class="sheet-x" aria-label="Cerrar">${I.x || '✕'}</button>${html}</div>`;
   const close = () => { root.innerHTML = ''; };
   root.querySelector('.sheet-backdrop').onclick = close;
+  root.querySelector('.sheet-x').onclick = close;
+  // Deslizar hacia abajo desde arriba de la ventana también la cierra.
+  const sh = root.querySelector('.sheet'); let y0 = null, dy = 0;
+  sh.addEventListener('touchstart', (e) => { y0 = sh.scrollTop <= 0 ? e.touches[0].clientY : null; dy = 0; }, { passive: true });
+  sh.addEventListener('touchmove', (e) => { if (y0 === null) return; dy = e.touches[0].clientY - y0; if (dy > 0) sh.style.transform = `translate(-50%, ${dy}px)`; }, { passive: true });
+  sh.addEventListener('touchend', () => { if (y0 === null) return; if (dy > 110) close(); else sh.style.transform = ''; y0 = null; });
   onMount && onMount(root.querySelector('.sheet'), close);
   return close;
 }
