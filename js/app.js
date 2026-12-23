@@ -2762,8 +2762,11 @@ async function periodStats(from, to) {
     const score = (hs.length >= 2 ? hs[hs.length - 1].value - hs[0].value : 0) + pe.filter((e) => e.type === 'leaf').length * 3;
     if (score > 0 && (!top || score > top.score)) top = { p, score, cm: hs.length >= 2 ? Math.round((hs[hs.length - 1].value - hs[0].value) * 10) / 10 : 0, leaves: pe.filter((e) => e.type === 'leaf').length };
   }
-  const photos = evs.filter((e) => e.photoId).map((e) => ({ id: e.photoId, date: e.date }));
+  const photos = evs.filter((e) => e.photoId).map((e) => ({ id: e.photoId, date: e.date, plantId: e.plantId }));
+  const by = (type) => { const m = {}; for (const e of evs.filter((x) => x.type === type)) m[e.plantId] = (m[e.plantId] || 0) + 1; return m; };
   return {
+    list, sights, leavesBy: by('leaf'), flowersBy: by('flower'),
+    savedList: list.filter((p) => p.recovery && p.recovery.done && p.recovery.done >= from && p.recovery.done <= to),
     plants: atEnd, added: list.filter((p) => p.created >= from && p.created <= to).length,
     leaves: evs.filter((e) => e.type === 'leaf').length, flowers: evs.filter((e) => e.type === 'flower').length,
     saved: list.filter((p) => p.recovery && p.recovery.done && p.recovery.done >= from && p.recovery.done <= to).length,
@@ -2793,14 +2796,32 @@ async function viewSummary() {
     <h1 class="page-title">Así floreció ${esc(label)}</h1>
     <div class="tabs2" style="margin:10px 0 16px"><button data-m="ano" class="${mode === 'ano' ? 'on' : ''}">Este año</button><button data-m="mes" class="${mode === 'mes' ? 'on' : ''}">Este mes</button></div>
     <div class="wrapped">
-      ${slides.map(([ic, n, t, sub], i) => `<div class="wr" style="--d:${i * 90}ms"><span>${ic}</span><b>${n}</b><p>${t}</p>${sub ? `<small>${sub}</small>` : ''}</div>`).join('') || '<div class="card-note">Todavía no hay mucho que contar en este periodo. ¡Sigue registrando hojas, fotos y cuidados!</div>'}
-      ${st.top ? `<div class="wr star" style="--d:${slides.length * 90}ms"><div class="wr-ph">${await plantImg(st.top.p)}</div><div><span>🏆</span><p><b>${esc(st.top.p.name)}</b> fue la que más creció${st.top.cm ? `: +${st.top.cm} cm` : ''}${st.top.leaves ? `${st.top.cm ? ' y' : ':'} ${plural(st.top.leaves, 'hoja nueva', 'hojas nuevas')}` : ''}.</p></div></div>` : ''}
-      ${st.growth !== null && st.growth > 0 ? `<div class="wr" style="--d:${(slides.length + 1) * 90}ms"><span>💚</span><b>+${st.growth} %</b><p>creció tu jardín</p></div>` : ''}
+      ${slides.map(([ic, n, t, sub], i) => `<button class="wr" data-wr="${ic}" style="--d:${i * 90}ms"><span>${ic}</span><b>${n}</b><p>${t}</p>${sub ? `<small>${sub}</small>` : ''}<em>Ver →</em></button>`).join('') || '<div class="card-note">Todavía no hay mucho que contar en este periodo. ¡Sigue registrando hojas, fotos y cuidados!</div>'}
+      ${st.top ? `<a class="wr star" href="#/crecimiento/${st.top.p.id}" style="--d:${slides.length * 90}ms"><div class="wr-ph">${await plantImg(st.top.p)}</div><div><span>🏆</span><p><b>${esc(st.top.p.name)}</b> fue la que más creció${st.top.cm ? `: +${st.top.cm} cm` : ''}${st.top.leaves ? `${st.top.cm ? ' y' : ':'} ${plural(st.top.leaves, 'hoja nueva', 'hojas nuevas')}` : ''}.</p><em>Ver su evolución →</em></div></a>` : ''}
+      ${st.growth !== null && st.growth > 0 ? `<a class="wr" href="#/" style="--d:${(slides.length + 1) * 90}ms"><span>💚</span><b>+${st.growth} %</b><p>creció tu jardín</p><em>Ver mi jardín →</em></a>` : ''}
     </div>
     <button class="btn btn-dark btn-block" data-share style="margin-top:18px">${I.share} Compartir ${mode === 'ano' ? 'mi año' : 'mi mes'} en Brote</button>`);
   $view.querySelectorAll('[data-m]').forEach((b) => b.onclick = () => { state.sumMode = b.dataset.m; viewSummary(); });
   $view.querySelector('[data-share]').onclick = () => summaryStory(st, label, mode);
+  $view.querySelectorAll('[data-wr]').forEach((b) => b.onclick = () => summaryDetail(b.dataset.wr, st));
 }
+// Al tocar cada número del resumen se ve qué hay detrás.
+async function summaryDetail(ic, st) {
+  const rowsFor = async (byMap, word, link) => (await Promise.all(Object.entries(byMap).sort((a, b) => b[1] - a[1]).map(async ([pid, n]) => { const p = st.list.find((x) => x.id === pid); if (!p) return ''; return `<a class="row" href="${link(p)}" style="text-decoration:none;color:inherit"><div class="thumb">${await plantImg(p)}</div><div class="grow"><div class="title">${esc(p.name)}</div><div class="sub">${plural(n, word[0], word[1])}</div></div><span class="muted">›</span></a>`; }))).join('');
+  let title = '', body = '';
+  if (ic === '🪴') { title = 'Las matas de tu hogar'; body = (await Promise.all(st.list.map(async (p) => `<a class="row" href="#/mata/${p.id}" style="text-decoration:none;color:inherit"><div class="thumb">${await plantImg(p)}</div><div class="grow"><div class="title">${esc(p.name)}</div><div class="sub">Contigo desde ${fmtDate(p.created, { day: 'numeric', month: 'short', year: 'numeric' })}</div></div><span class="muted">›</span></a>`))).join(''); }
+  if (ic === '🍃') { title = 'Hojas nuevas'; body = await rowsFor(st.leavesBy, ['hoja nueva', 'hojas nuevas'], (p) => `#/crecimiento/${p.id}`); }
+  if (ic === '🌸') { title = 'Floraciones'; body = await rowsFor(st.flowersBy, ['floración', 'floraciones'], (p) => `#/crecimiento/${p.id}`); }
+  if (ic === '🩺') { title = 'Matas que recuperaste'; body = (await Promise.all(st.savedList.map(async (p) => `<a class="row" href="#/mata/${p.id}" style="text-decoration:none;color:inherit"><div class="thumb">${await plantImg(p)}</div><div class="grow"><div class="title">${esc(p.name)}</div><div class="sub">Se recuperó el ${fmtDate(p.recovery.done, { day: 'numeric', month: 'short' })} 💚</div></div><span class="muted">›</span></a>`))).join(''); }
+  if (ic === '🌱') { location.hash = '#/vivero'; return; }
+  if (ic === '📸') {
+    title = 'Tus recuerdos';
+    const items = [...st.photos.map((x) => ({ ...x, href: `#/crecimiento/${x.plantId}` })), ...st.sights.map((x) => ({ id: x.photoId, date: x.date, href: `#/hallazgo/${x.id}` }))].sort((a, b) => b.date - a.date);
+    body = `<div class="mem-grid">${(await Promise.all(items.map(async (x) => `<a href="${x.href}" style="background-image:url('${await photoURL(x.id)}')"><span>${fmtDate(x.date, { day: 'numeric', month: 'short' })}</span></a>`))).join('')}</div>`;
+  }
+  sheet(`<h2>${title}</h2><div class="list" style="margin-top:12px">${body || '<p class="muted">Nada por aquí todavía.</p>'}</div>`, (el, close) => { el.querySelectorAll('a').forEach((a) => a.addEventListener('click', close)); });
+}
+
 async function summaryStory(st, label, mode) {
   toast('Preparando tu resumen…');
   const W = 1080, H = 1920; const c = document.createElement('canvas'); c.width = W; c.height = H; const ctx = c.getContext('2d');

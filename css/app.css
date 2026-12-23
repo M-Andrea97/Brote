@@ -720,3 +720,10 @@ details.pot[open] summary { margin-bottom: 12px; }
 .cut .thumb, .thumb.big { width: 64px; height: 64px; border-radius: 16px; overflow: hidden; background: var(--mint); flex: none; }
 .thumb.big { width: 96px; height: 96px; border-radius: 20px; }
 .cut .thumb img, .cut .thumb svg, .thumb.big img, .thumb.big svg { width: 100%; height: 100%; object-fit: cover; display: block; }
+button.wr, a.wr { border: 0; text-align: left; font: inherit; cursor: pointer; text-decoration: none; }
+.wr em { font-style: normal; font-size: 12.5px; font-weight: 800; color: #FFC857; margin-top: 6px; }
+.wr.star em { color: #1A4D3B; display: block; }
+button.wr:active, a.wr:active { transform: scale(.97); }
+.mem-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.mem-grid a { aspect-ratio: 1; border-radius: 12px; background: var(--mint) center/cover; position: relative; }
+.mem-grid span { position: absolute; left: 4px; bottom: 4px; background: rgba(255,255,255,.9); border-radius: 99px; padding: 1px 7px; font-size: 11px; font-weight: 700; color: var(--green); }
