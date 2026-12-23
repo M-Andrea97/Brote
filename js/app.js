@@ -234,7 +234,7 @@ async function logCare(plant, kind, when = Date.now()) {
   await db.put('plants', p);
   await db.put('events', { id: uid(), plantId: p.id, type: kind, date: when });
   updateBadge();
-  if (when > Date.now() - 60000) cheer(kind === 'water' ? ['Listo, ya tiene su agua 💧', 'Bien, quedó anotado el riego', 'Gracias por cuidarla 💧'][Math.floor(Math.random() * 3)] : 'Abono anotado 🌱');
+  if (when > Date.now() - 60000) cheer(kind === 'water' ? ['¡Qué buena mano! 💧', `${p.name}: ¡gracias por regarme! 💧`, '¡Gracias por el agüita! 💧'][Math.floor(Math.random() * 3)] : `${p.name}: ¡gracias por el abono! 🌱`);
   if (kind === 'water') await learnDrying(p);
   return p;
 }

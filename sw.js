@@ -1,5 +1,5 @@
 // Brote funciona sin conexión: guarda la app en el celular.
-const CACHE = 'brote-v39';
+const CACHE = 'brote-v40';
 const ASSETS = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/db.js', 'js/ai.js', 'js/art.js', 'js/catalog.js', 'js/sync.js', 'js/weather.js', 'js/demo.js', 'album.html',
