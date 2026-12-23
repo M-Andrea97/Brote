@@ -1,5 +1,6 @@
 import { CATALOG, LIGHT_LEVELS, SHAPES, ncsuLink, speciesTags, FINDER_TAGS } from './catalog.js';
-import { db, uid, savePhoto, photoURL, photoBase64, blobToBase64, exportAll, importAll, wipeAll, askPersistence, onLocalChange } from './db.js';
+import { db, uid, savePhoto, photoURL, photoBase64, blobToBase64, exportAll, importAll, wipeAll, askPersistence, onLocalChange, DEMO } from './db.js';
+import { seedShowcase } from './demo.js';
 import { tidy, identifyPhoto, analyzePhoto, askAssistant, recommend, usage, careFor } from './ai.js';
 import { LOGO, HERO, plantArt, hashCode, I, mascot } from './art.js';
 import { PLACES, isOutside, guessPlace, searchCity, cached as wxCached, loadWeather, sky, lastRain, adviceFor } from './weather.js';
@@ -484,7 +485,7 @@ async function viewGarden() {
     <div class="section-title"><h2>Mis matas</h2><span class="count">${list.length}</span></div>
     ${hasDemo ? `<div class="banner">Estás viendo un jardín de ejemplo.<button class="btn btn-sm btn-soft" data-cleardemo>Quitar</button></div><div style="height:12px"></div>` : ''}
     <div class="grid">${cards}</div>
-    ${!connected && !hasDemo ? `<a class="banner green" href="#/ajustes" style="text-decoration:none;margin-top:14px"><span>☁️ <b>Protege tu jardín:</b> guárdalo gratis en la nube para no perderlo si cambias de celular.</span><span class="btn btn-sm btn-dark">Activar</span></a>` : ''}
+    ${!connected && !hasDemo && !DEMO ? `<a class="banner green" href="#/ajustes" style="text-decoration:none;margin-top:14px"><span>☁️ <b>Protege tu jardín:</b> guárdalo gratis en la nube para no perderlo si cambias de celular.</span><span class="btn btn-sm btn-dark">Activar</span></a>` : ''}
     ${await (async () => { const strip = await recoStrip(6); return strip ? `<div class="section-title"><h2 style="font-size:22px">Te podrían gustar</h2><span class="spacer"></span><a class="btn btn-sm btn-ghost" href="#/encuentra">Ver más</a></div>${strip}` : ''; })()}
     <a class="btn btn-soft btn-block" href="#/encuentra" style="margin-top:8px">${I.sprout} Encuentra tu mata</a>
     ${!(await db.setting('profile', null)) && !hasDemo ? `<button class="wx-ask home-ask" data-home><span>🏡</span><span><b>Cuéntale a Brote de tu hogar</b>¿Mascotas, niños, cuánto tiempo tienes? Así te recomienda mejor.</span></button>` : ''}
@@ -513,7 +514,7 @@ async function viewGarden() {
 }
 
 function installHint() {
-  if (isStandalone() || localStorage.getItem('hideInstall')) return '';
+  if (DEMO || isStandalone() || localStorage.getItem('hideInstall')) return '';
   const text = isIOS()
     ? `Toca <b>Compartir</b> <span style="display:inline-block;width:16px;vertical-align:-3px">${I.share}</span> y luego <b>Agregar a inicio</b> para tener Brote como app.`
     : 'Instálala para abrirla como app, con su ícono y sin conexión.';
@@ -2502,6 +2503,7 @@ function loadGsi() {
 async function drawCloud() {
   const box = document.getElementById('cloud-box');
   if (!box) return;
+  if (DEMO) { box.innerHTML = '<p class="small" style="margin:0">En la cuenta de ejemplo la nube está apagada. En tu propia app puedes guardar tu jardín con Google o con un código.</p>'; return; }
   const cfg = await cloudConfig();
   const conn = await isConnected();
   if (!cfg.ok) { box.innerHTML = '<p class="small" style="margin:0">La nube no está disponible en este momento.</p>'; return; }
@@ -2587,7 +2589,16 @@ window.addEventListener('hashchange', router);
 
 (async function start() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-  askPersistence();
+  if (DEMO) {
+    document.body.classList.add('is-demo');
+    const bar = document.createElement('div'); bar.className = 'demo-bar';
+    bar.innerHTML = `<span>👀 Cuenta de ejemplo</span><a href="./" target="_top">Salir</a>`;
+    document.body.prepend(bar);
+    if (!(await db.setting('demoSeeded'))) {
+      $view.innerHTML = `<div class="demo-load">${mascot('happy', 'mascot big')}<h2>Preparando la cuenta de ejemplo</h2><p id="dl-t">Buscando fotos de las matas…</p><div class="dl-bar"><span id="dl-p"></span></div></div>`;
+      await seedShowcase({ db, uid, savePhoto, onProgress: (f, t) => { const a = document.getElementById('dl-p'); if (a) a.style.width = Math.round(f * 100) + '%'; const b = document.getElementById('dl-t'); if (b) b.textContent = t; } });
+    }
+  } else askPersistence();
   // Matas antiguas: pasan al riego automático según su especie.
   if (!(await db.setting('migAutoRiego'))) {
     for (const p of await db.all('plants')) {
@@ -2599,7 +2610,7 @@ window.addEventListener('hashchange', router);
     }
     await db.set('migAutoRiego', true);
   }
-  onLocalChange(scheduleCalFeed);
+  if (!DEMO) onLocalChange(scheduleCalFeed);
   state.prevOpen = await db.setting('lastOpen', null) || Date.now();
   db.set('lastOpen', Date.now());
   const city0 = await db.setting('city', null);
@@ -2609,7 +2620,7 @@ window.addEventListener('hashchange', router);
   setTimeout(openingAlert, 500);
   const quietRoute = () => /^#\/(|agenda|guias|mata\/[^/]+)?$/.test(location.hash.split('?')[0]) || location.hash === '';
   window.addEventListener('brote-synced', () => { updateBadge(); if (quietRoute() && !document.querySelector('.sheet')) router(); });
-  const autoSync = async () => { if (await isConnected()) syncNow().catch(() => {}); };
+  const autoSync = async () => { if (!DEMO && await isConnected()) syncNow().catch(() => {}); };
   setTimeout(autoSync, 1500);
   setInterval(autoSync, 3 * 60 * 1000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') autoSync(); });

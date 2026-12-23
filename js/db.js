@@ -1,6 +1,8 @@
 // Almacenamiento local en el celular (IndexedDB). Nada sale del dispositivo salvo las fotos
 // que tú mandas a analizar con tu propia clave de Gemini.
-const DB_NAME = 'brote';
+// La cuenta de ejemplo (?demo) usa otra base de datos: nunca toca el jardín real.
+export const DEMO = (() => { try { return new URLSearchParams(location.search).has('demo'); } catch { return false; } })();
+const DB_NAME = DEMO ? 'brote-demo' : 'brote';
 const DB_VERSION = 3;
 const STORES = ['plants', 'species', 'events', 'photos', 'settings', 'tombstones', 'sightings'];
 // Lo que viaja a la nube. De los ajustes solo algunos.

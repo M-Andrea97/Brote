@@ -596,3 +596,12 @@ select.input { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://ww
 .sheet #sres + .field { margin-top: 18px !important; }
 .acard div { padding: 10px 6px 2px; }
 .album-grid + .section-title { margin-top: 28px; }
+
+/* Cuenta de ejemplo */
+.demo-bar { position: sticky; top: 0; z-index: 60; display: flex; justify-content: center; gap: 12px; align-items: center; padding: calc(6px + env(safe-area-inset-top)) 12px 6px; background: #FFC857; color: #3D2B00; font-weight: 800; font-size: 13.5px; }
+.demo-bar a { color: #1A4D3B; background: rgba(255,255,255,.7); padding: 3px 12px; border-radius: 999px; text-decoration: none; }
+.demo-load { text-align: center; padding: 70px 20px; }
+.demo-load h2 { font-family: var(--serif); color: var(--green); margin: 10px 0 6px; }
+.demo-load p { color: var(--muted); margin: 0 0 16px; }
+.dl-bar { height: 10px; background: var(--mint); border-radius: 99px; overflow: hidden; max-width: 280px; margin: 0 auto; }
+.dl-bar span { display: block; height: 100%; width: 4%; background: var(--green); transition: width .3s; }
