@@ -358,18 +358,24 @@ async function wikiPhoto(latin) {
   return url;
 }
 const wikiSlot = (latin, style, seed) => `<div class="wimg" data-latin="${esc(latin || '')}">${plantArt(style, seed)}</div>`;
+// Las fotos de referencia se cargan solo cuando la tarjeta aparece en pantalla (con 600+ especies, no todas de golpe).
+async function loadWikiInto(el) {
+  if (el.dataset.done) return;
+  el.dataset.done = '1';
+  const url = await wikiPhoto(el.dataset.latin);
+  if (!url) return;
+  const img = new Image();
+  img.alt = ''; img.decoding = 'async'; img.referrerPolicy = 'no-referrer';
+  img.onload = () => { el.innerHTML = ''; el.appendChild(img); el.classList.add('has-photo'); };
+  const big = /\/\d+px-/.test(url) ? url.replace(/\/\d+px-/, '/500px-') : url;
+  img.onerror = () => { if (img.src !== url) img.src = url; };
+  img.src = big;
+}
+const wikiObserver = 'IntersectionObserver' in window ? new IntersectionObserver((entries) => {
+  for (const e of entries) if (e.isIntersecting) { wikiObserver.unobserve(e.target); loadWikiInto(e.target); }
+}, { rootMargin: '300px 0px' }) : null;
 function hydrateWiki(root = $view) {
-  root.querySelectorAll('.wimg[data-latin]:not([data-done])').forEach(async (el) => {
-    el.dataset.done = '1';
-    const url = await wikiPhoto(el.dataset.latin);
-    if (!url) return;
-    const img = new Image();
-    img.alt = ''; img.decoding = 'async'; img.referrerPolicy = 'no-referrer';
-    img.onload = () => { el.innerHTML = ''; el.appendChild(img); el.classList.add('has-photo'); };
-    const big = /\/\d+px-/.test(url) ? url.replace(/\/\d+px-/, '/500px-') : url;
-    img.onerror = () => { if (img.src !== url) img.src = url; };
-    img.src = big;
-  });
+  root.querySelectorAll('.wimg[data-latin]:not([data-done])').forEach((el) => { if (wikiObserver) wikiObserver.observe(el); else loadWikiInto(el); });
 }
 
 // ---------------- Recomendaciones según tu jardín ----------------
@@ -3118,7 +3124,7 @@ async function viewExplore() {
   render(`<h1 class="page-title" style="margin-top:14px">Explorar</h1><p class="page-sub">Descubre matas nuevas, aprende y sal a buscar especies.</p>
     ${sp ? `<a class="daily dpod big" href="#/guia/${sp.id}"><div class="dph">${wikiSlot(sp.latin, sp.style, hashCode(sp.id))}</div><div><small>🌼 La planta del día</small><b>${esc(sp.name)}</b><span>${esc(sp.detail.split('. ').slice(0, 2).join('. ').replace(/\.+$/, ''))}.</span><em>Conócela →</em></div></a>` : ''}
     <div class="xgrid">
-      <a href="#/guias"><span>📚</span><b>Guías</b><small>173 especies y sus cuidados</small></a>
+      <a href="#/guias"><span>📚</span><b>Guías</b><small>${CATALOG.length} especies y sus cuidados</small></a>
       <a href="#/encuentra"><span>🔎</span><b>Encuentra tu mata</b><small>Según tu espacio y tu vida</small></a>
       <a href="#/album"><span>🧭</span><b>Mi álbum de exploración</b><small>Pasaporte botánico y retos</small></a>
       <a href="#/luz"><span>☀️</span><b>¿Qué va aquí?</b><small>Mide la luz de un rincón</small></a>
