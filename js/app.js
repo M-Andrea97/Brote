@@ -273,9 +273,9 @@ async function soilSheet(plant, done) {
         const n = Math.max(1, Math.round((pl.waterEvery || 7) * 0.3));
         pl.snoozeWater = startOfDay() + n * DAY; await db.put('plants', pl);
         await db.put('events', { id: uid(), plantId: p.id, type: 'check', date: Date.now(), note: 'La tierra seguía húmeda.' });
-        close(); cheer(`Bien que la revisaste. Volvemos en ${plural(n, 'día', 'días')}`); updateBadge(); done && done(); return;
+        close(); cheer(`${p.name}: ¡todavía tengo agüita! Vuelve en ${plural(n, 'día', 'días')} 💧`); updateBadge(); done && done(); return;
       }
-      if (k === 'later') { pl.snoozeWater = startOfDay() + DAY; await db.put('plants', pl); close(); toast('Listo, mañana te la recuerdo ⏰'); updateBadge(); done && done(); return; }
+      if (k === 'later') { pl.snoozeWater = startOfDay() + DAY; await db.put('plants', pl); close(); toast(`${p.name}: te espero mañana ⏰`); updateBadge(); done && done(); return; }
       if (k === 'done') { close(); await logCare(pl, 'water'); done && done(); return; }
       // Seca: recomendación de riego de su especie
       el.innerHTML = `<div class="grab"></div><h2>💧 Hora de regar a ${esc(p.name)}</h2>
@@ -1068,7 +1068,7 @@ async function viewPlant(q, id) {
     const pid = await savePhoto(file);
     p.photoId = pid; await db.put('plants', p);
     await db.put('events', { id: uid(), plantId: id, type: 'photo', date: Date.now(), photoId: pid });
-    toast('Foto guardada 📸'); router();
+    toast(`${p.name}: ¡gracias por la foto! 📸`); router();
   };
   $view.querySelector('[data-more]').onclick = () => {
     sheet(`<h2>${esc(p.name)}</h2><p class="lead">Anota algo en su historial.</p><div class="stack">
@@ -1089,10 +1089,10 @@ async function viewPlant(q, id) {
         close(); const file = await pickPhoto(); if (!file) return;
         const pid = await savePhoto(file);
         await db.put('events', { id: uid(), plantId: id, type: 'photo', date: Date.now(), photoId: pid });
-        toast('Guardé la foto en su historia 📸'); router();
+        toast(`${p.name}: ¡gracias por la foto! 📸`); router();
       };
       el.querySelector('[data-a="turn"]').onclick = async () => {
-        close(); await db.put('events', { id: uid(), plantId: id, type: 'turn', date: Date.now() }); toast('Quedó anotado'); router();
+        close(); await db.put('events', { id: uid(), plantId: id, type: 'turn', date: Date.now() }); toast(`${p.name}: ¡gracias por girarme! 🔄`); router();
       };
       el.querySelector('[data-a="past"]').onclick = () => { close(); pastWaterSheet(p); };
       el.querySelector('[data-a="leaf"]').onclick = async () => {
@@ -1174,7 +1174,7 @@ function pastWaterSheet(p) {
       const when = new Date(y, m - 1, d, 12).getTime();
       await db.put('events', { id: uid(), plantId: p.id, type: 'water', date: when });
       await recomputeLast(p.id);
-      close(); toast('Riego anotado 💧'); router();
+      close(); toast(`${p.name}: ¡gracias por regarme! 💧`); router();
     };
   });
 }
@@ -1265,7 +1265,7 @@ function addTodoSheet(list, preset = {}, done) {
       const [y, m, d] = v.split('-').map(Number);
       const p = await db.get('plants', pid);
       p.todos = [...(p.todos || []), { id: uid(), kind, date: new Date(y, m - 1, d, 9).getTime(), note: el.querySelector('#tn').value.trim(), done: null }];
-      await db.put('plants', p); close(); toast('Lo puse en tu agenda'); done && done();
+      await db.put('plants', p); close(); toast('Listo, lo puse en tu agenda 📅'); done && done();
     };
   });
 }
@@ -1282,7 +1282,7 @@ async function doAgendaItem(it, again) {
     await db.put('plants', p);
     const [, , lb] = todoKind(it.todo.kind);
     await db.put('events', { id: uid(), plantId: p.id, type: 'note', date: Date.now(), note: `${lb}${it.todo.note ? ': ' + it.todo.note : ''}.` });
-    cheer('Hecho. Una cosa menos 🌿'); again();
+    cheer(it.plant ? `${it.plant.name}: ¡gracias por cuidarme! 🌿` : '¡Hecho! 🌿'); again();
   }
 }
 
@@ -1555,7 +1555,7 @@ async function renderScanResult() {
     const ev = (await db.eventsFor(pid)).find((e) => e.type === 'scan');
     await startRecovery(pid, syms, ev?.id);
     state.sos = null; state.scan = null; confetti();
-    toast('Armamos su plan. Vamos paso a paso 🩺');
+    toast(`${(await db.get('plants', pid))?.name || 'Tu mata'}: gracias por cuidarme. Vamos paso a paso 🩺`);
     location.hash = `#/mata/${pid}`;
   };
   const cf = $view.querySelector('[data-confirm]');
@@ -1590,7 +1590,7 @@ async function renderScanResult() {
         const p = await db.get('plants', b.dataset.p);
         await saveScanTo(p, s);
         if (!p.speciesId) { p.speciesId = sp.id; await syncCare(p, sp); await db.put('plants', p); }
-        close(); toast(`Guardado en ${p.name}`); renderScanResult();
+        close(); toast(`${p.name}: ¡gracias por revisarme! 🔍`); renderScanResult();
       });
     });
   };
@@ -1929,7 +1929,7 @@ function homeSheet(done) {
       <button class="btn btn-dark btn-block" data-ok>Guardar</button>`, (el, close) => {
       el.querySelectorAll('[data-k]').forEach((b) => b.onclick = () => { pr[b.dataset.k] = b.classList.toggle('on'); });
       ['time', 'exp'].forEach((k) => el.querySelectorAll(`#p-${k} button`).forEach((b) => b.onclick = () => { pr[k] = b.dataset.v; el.querySelectorAll(`#p-${k} button`).forEach((x) => x.classList.toggle('on', x === b)); }));
-      el.querySelector('[data-ok]').onclick = async () => { pr.name = el.querySelector('#p-name').value.trim(); await db.set('profile', pr); state.finderProfiled = false; close(); toast('Gracias. Ahora te conozco un poco más 🏡'); done && done(); };
+      el.querySelector('[data-ok]').onclick = async () => { pr.name = el.querySelector('#p-name').value.trim(); await db.set('profile', pr); state.finderProfiled = false; close(); toast(`${pr.name ? `Gracias, ${pr.name}. ` : 'Gracias. '}Ahora te conozco un poco más 🏡`); done && done(); };
     });
   });
 }
@@ -2016,14 +2016,14 @@ async function doRecoveryStep(p, st) {
     pl.recovery.steps.find((x) => x.d === 14).done = Date.now(); pl.recovery.done = Date.now();
     await db.put('plants', pl);
     await db.put('events', { id: uid(), plantId: p.id, type: 'note', date: Date.now(), note: 'Completó su plan de recuperación. 💚' });
-    confetti(); toast('Terminaste el plan. Le dedicaste tiempo y se nota 💚');
+    confetti(); toast(`${p.name}: ¡gracias por no rendirte conmigo! 💚`);
     location.hash = (await photoList(pl, await db.eventsFor(p.id))).length >= 2 ? `#/comparar/${p.id}` : `#/mata/${p.id}`;
     return;
   }
   const pl = await db.get('plants', p.id);
   pl.recovery.steps.find((x) => x.d === st.d).done = Date.now();
   await db.put('plants', pl);
-  cheer('Quedó anotado');
+  cheer(`${p.name}: ¡gracias por revisarme! 🩺`);
 }
 function recoveryCard(p) {
   const r = p.recovery; if (!r) return '';
@@ -2050,7 +2050,7 @@ async function viewSOS(q = {}) {
     $view.querySelectorAll('[data-p]').forEach((b) => b.onclick = () => { pid = b.dataset.p; draw(); });
     $view.querySelectorAll('[data-s]').forEach((b) => b.onclick = () => { const k = b.dataset.s; sel.has(k) ? sel.delete(k) : sel.add(k); draw(); });
     $view.querySelector('[data-go]').onclick = () => { state.sos = { plantId: pid, symptoms: [...sel] }; location.hash = `#/escanear?plant=${pid}`; };
-    $view.querySelector('[data-nophoto]').onclick = async () => { await startRecovery(pid, [...sel], null); confetti(); toast('Armamos su plan. Vamos paso a paso 🩺'); location.hash = `#/mata/${pid}`; };
+    $view.querySelector('[data-nophoto]').onclick = async () => { await startRecovery(pid, [...sel], null); confetti(); toast(`${(await db.get('plants', pid))?.name || 'Tu mata'}: gracias por cuidarme. Vamos paso a paso 🩺`); location.hash = `#/mata/${pid}`; };
   };
   draw();
 }
@@ -2149,7 +2149,7 @@ function heightSheet(p, done) {
     el.querySelector('[data-ok]').onclick = async () => {
       const v = Math.round((parseFloat(String(inp.value).replace(',', '.')) || 0) * 10) / 10; if (!v) return;
       await db.put('events', { id: uid(), plantId: p.id, type: 'height', date: Date.now(), value: v, note: `Mide ${v} cm.` });
-      close(); cheer(g.height && v > g.height ? `¡Creció ${Math.round((v - g.height) * 10) / 10} cm!` : '¡Anotado!'); done && done();
+      close(); cheer(g.height && v > g.height ? `${p.name}: ¡crecí ${Math.round((v - g.height) * 10) / 10} cm! 📏` : `${p.name}: ¡gracias por medirme! 📏`); done && done();
     };
   });
 }
@@ -2186,9 +2186,9 @@ async function viewGrowth(q, id) {
   $view.querySelectorAll('[data-g]').forEach((b) => b.onclick = async () => {
     const k = b.dataset.g;
     if (k === 'height') return heightSheet(p, again);
-    if (k === 'photo') { const file = await pickPhoto(); if (!file) return; const pid = await savePhoto(file); await db.put('events', { id: uid(), plantId: id, type: 'photo', date: Date.now(), photoId: pid }); cheer('Foto guardada 📸'); return again(); }
+    if (k === 'photo') { const file = await pickPhoto(); if (!file) return; const pid = await savePhoto(file); await db.put('events', { id: uid(), plantId: id, type: 'photo', date: Date.now(), photoId: pid }); cheer(`${p.name}: ¡gracias por la foto! 📸`); return again(); }
     if (k === 'leaf') { await db.put('events', { id: uid(), plantId: id, type: 'leaf', date: Date.now(), note: g.leaves ? `Ya van ${g.leaves + 1} hojas nuevas contigo.` : 'Su primera hoja nueva contigo.' }); await again(); return celebrate(p, g.leaves + 1); }
-    if (k === 'flower') { await db.put('events', { id: uid(), plantId: id, type: 'flower', date: Date.now(), note: g.flowers.length ? 'Volvió a florecer.' : '¡Su primera flor contigo!' }); confetti(); cheer(g.flowers.length ? '¡Floreció otra vez!' : '¡Primera flor! 🌸'); await again(); checkAchievements(); }
+    if (k === 'flower') { await db.put('events', { id: uid(), plantId: id, type: 'flower', date: Date.now(), note: g.flowers.length ? 'Volvió a florecer.' : '¡Su primera flor contigo!' }); confetti(); cheer(g.flowers.length ? `${p.name}: ¡volví a florecer! 🌸` : `${p.name}: ¡mi primera flor contigo! 🌸`); await again(); checkAchievements(); }
   });
   const v = $view.querySelector('[data-video]'); if (v) v.onclick = () => growthVideo(p, g);
   $view.querySelectorAll('[data-tpl]').forEach((b) => b.onclick = () => storyCard(p, sp, g, b.dataset.tpl));
@@ -2554,7 +2554,7 @@ async function newSighting() {
       const before = (await sightings()).some((x) => x.latin && x.latin === s.latin);
       await db.put('sightings', s);
       close();
-      if (s.latin && !before) { confetti(); cheer('¡Especie nueva en tu álbum!'); } else cheer('Guardada en tu álbum');
+      if (s.latin && !before) { confetti(); cheer('¡Especie nueva en tu álbum! 🔎'); } else cheer('¡Qué buen hallazgo! 🔎');
       location.hash = `#/hallazgo/${s.id}`;
     };
     try {
@@ -2678,7 +2678,7 @@ function cuttingSheet(parent, existing, done) {
       await db.put('cuttings', c);
       if (!existing && parent) await db.put('events', { id: uid(), plantId: parent.id, type: 'note', date: Date.now(), note: `Le saqué un hijito: ${c.name}.` });
       close();
-      if (c.status === 'regalado' && prev !== 'regalado') { confetti(); cheer('¡Qué bonito regalo! 🎁'); } else if (c.status === 'raices' && prev !== 'raices') cheer('¡Primeras raíces! 🌱'); else cheer(existing ? '¡Guardado!' : '¡Bienvenido al vivero!');
+      if (c.status === 'regalado' && prev !== 'regalado') { confetti(); cheer('¡Qué bonito regalo! 🎁'); } else if (c.status === 'raices' && prev !== 'raices') cheer(`${c.name}: ¡me salieron raíces! 🌱`); else cheer(existing ? `${c.name}: ¡gracias por cuidarme! 🌱` : `${c.name}: ¡hola, vivero! 🌱`);
       done && done(c);
     };
   });
@@ -2718,7 +2718,7 @@ async function viewCutting(q, id) {
       ${c.status === 'listo' || c.status === 'plantado' ? '<button class="btn btn-soft btn-block" data-grow>🌳 Ya es una mata: pasarla a mi jardín</button>' : ''}
       <button class="btn btn-ghost btn-block" data-del style="color:#B3261E">Borrar</button>
     </div>`);
-  $view.querySelector('[data-check]').onclick = async () => { c.lastCheck = Date.now(); await db.put('cuttings', c); cheer('Anotado. Te la recuerdo en una semana'); updateBadge(); };
+  $view.querySelector('[data-check]').onclick = async () => { c.lastCheck = Date.now(); await db.put('cuttings', c); cheer(`${c.name}: ¡gracias por revisarme! 🌱`); updateBadge(); };
   $view.querySelector('[data-edit]').onclick = () => cuttingSheet(mom, c, () => viewCutting(q, id));
   const g = $view.querySelector('[data-grow]');
   if (g) g.onclick = async () => {
@@ -2726,7 +2726,7 @@ async function viewCutting(q, id) {
     const p = { id: uid(), name: c.name, speciesId: c.speciesId || mom?.speciesId || null, location: mom?.location || '', place: mom?.place || 'interior', light: mom?.light ?? 2, waterEvery: sp?.waterDays || mom?.waterEvery || 7, feedEvery: sp?.feedDays || 30, waterAuto: true, lastWatered: Date.now(), created: Date.now(), notes: mom ? `Hijito de ${mom.name}.` : '', photoId: c.photoId || null, parentId: mom?.id || null };
     await db.put('plants', p); await db.put('events', { id: uid(), plantId: p.id, type: 'created', date: Date.now(), note: mom ? `Nació de ${mom.name}.` : '' });
     c.status = 'mata'; c.plantId = p.id; await db.put('cuttings', c);
-    confetti(); toast(`🌳 ${c.name} ya está en tu jardín`); location.hash = `#/mata/${p.id}`;
+    confetti(); toast(`🌳 ${c.name}: ¡ya soy una mata grande!`); location.hash = `#/mata/${p.id}`;
   };
   $view.querySelector('[data-del]').onclick = async () => { if (!(await confirmSheet('¿Borrar este hijito?', 'Se quita del vivero.', 'Borrar', true))) return; await db.del('cuttings', id); location.hash = '#/vivero'; };
 }
@@ -2977,7 +2977,7 @@ async function viewTakeHome() {
       <p class="hint">Reconocida como <i>${esc(r.latin)}</i> (${Math.round(r.score * 100)} %). Es una estimación con lo que Brote sabe de tu casa.</p>
       <div class="btn-row"><a class="btn btn-soft" href="#/guia/${sp.id}">Ver su guía</a><button class="btn btn-dark" data-wish>${favs.has(sp.id) ? '✓ En mis deseos' : '♡ Guardar en mis deseos'}</button></div>
       <button class="btn btn-ghost btn-block" data-alt>Ver alternativas similares</button></div>`;
-    box.querySelector('[data-wish]').onclick = async (e) => { const f2 = new Set(await db.setting('favorites', [])); f2.add(sp.id); await db.set('favorites', [...f2]); e.currentTarget.textContent = '✓ En mis deseos'; cheer('Guardada en tu lista de deseos'); };
+    box.querySelector('[data-wish]').onclick = async (e) => { const f2 = new Set(await db.setting('favorites', [])); f2.add(sp.id); await db.set('favorites', [...f2]); e.currentTarget.textContent = '✓ En mis deseos'; cheer('♡ ¡A tu lista de deseos!'); };
     box.querySelector('[data-alt]').onclick = async () => {
       const pr = await getProfile();
       const alts = all.filter((x) => x.id !== sp.id && x.style === sp.style && (x.levels || []).some((l) => (sp.levels || []).includes(l)) && !((hasPets(pr) || pr.kids) && x.toxic)).sort((a, b) => (b.easy ? 1 : 0) - (a.easy ? 1 : 0)).slice(0, 6);
@@ -3195,7 +3195,7 @@ function citySheet(done) {
           res.querySelectorAll('[data-i]').forEach((b) => b.onclick = async () => {
             const c = list[Number(b.dataset.i)];
             await db.set('city', c);
-            close(); toast(`📍 ${c.name}`);
+            close(); toast(`📍 Listo, miraré el clima de ${c.name} por ti`);
             await loadWeather(c, true);
             done && done();
           });
@@ -3367,7 +3367,7 @@ async function drawCloud() {
   const on = (sel, fn) => { const el = box.querySelector(sel); if (el) el.onclick = fn; };
   on('[data-cloud-start]', async (e) => {
     e.currentTarget.setAttribute('disabled', ''); e.currentTarget.textContent = 'Guardando tu jardín…';
-    try { await startAnonymous(); toast('☁️ Tu jardín ya está en la nube'); } catch (err) { toast(err.message); }
+    try { await startAnonymous(); toast('☁️ ¡Listo! Tu jardín está a salvo en la nube'); } catch (err) { toast(err.message); }
     drawCloud();
   });
   on('[data-cloud-code]', () => codeSheet());
@@ -3396,7 +3396,7 @@ async function drawCloud() {
       google.accounts.id.initialize({
         client_id: cfg.googleClientId,
         callback: async (resp) => {
-          try { await googleLogin(resp.credential); toast('Conectado con Google ☁️'); router(); }
+          try { await googleLogin(resp.credential); toast('☁️ ¡Listo! Tu jardín está a salvo con tu cuenta de Google'); router(); }
           catch (err) { toast(err.message); }
           drawCloud();
         },
